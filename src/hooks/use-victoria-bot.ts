@@ -1,0 +1,509 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { DerivSocket } from "@/lib/deriv/socket";
+import { DERIV_PUBLIC_WS, fetchAccounts, fetchOtpUrl } from "@/lib/deriv/rest";
+import type {
+  AccountType,
+  BalanceResponse,
+  BuyResponse,
+  ConnectionStatus,
+  ContractType,
+  DerivAccount,
+  DerivResponse,
+  HistoryResponse,
+  ProposalOpenContractResponse,
+  ProposalResponse,
+} from "@/lib/deriv/types";
+import { analyze, passesFilter, type PricePoint, type Signal, type StrategyId } from "@/lib/bot/strategies";
+import { nextStake, stopReason, STOP_MESSAGES, validateStart, type RiskConfig } from "@/lib/bot/risk";
+
+export interface TickPoint extends PricePoint {
+  epoch: number;
+}
+
+export interface TradeRow {
+  id: number;
+  time: number;
+  symbol: string;
+  type: ContractType;
+  entry: number | null;
+  exit: number | null;
+  stake: number;
+  pnl: number | null;
+  status: "OPEN" | "WIN" | "LOSS";
+}
+
+const MAX_TICKS = 300;
+const STORAGE_APP_ID = "victoria.appId";
+const STORAGE_TOKEN = "victoria.token";
+
+const num = (v: unknown): number | null => {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+export function useVictoriaBot() {
+  // --- credentials & environment
+  const [appId, setAppId] = useState("");
+  const [token, setToken] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [env, setEnv] = useState<AccountType>("demo");
+
+  // --- connection
+  const [status, setStatus] = useState<ConnectionStatus>("disconnected");
+  const [ping, setPing] = useState<number | null>(null);
+  const [mode, setMode] = useState<"public" | "auth" | "off">("off");
+  const [account, setAccount] = useState<DerivAccount | null>(null);
+  const [balance, setBalance] = useState<{ value: number; currency: string } | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // --- market
+  const [symbol, setSymbolState] = useState("R_100");
+  const [ticks, setTicks] = useState<TickPoint[]>([]);
+
+  // --- strategy & risk
+  const [strategy, setStrategy] = useState<StrategyId>("bollinger");
+  const [minConfidence, setMinConfidence] = useState(75);
+  const [analysisWindow, setAnalysisWindow] = useState(50);
+  const [risk, setRisk] = useState<RiskConfig>({
+    stake: 1,
+    takeProfit: 10,
+    stopLoss: 10,
+    maxConsecutiveLosses: 3,
+    martingaleEnabled: false,
+    martingaleMultiplier: 2,
+  });
+
+  // --- bot
+  const [running, setRunning] = useState(false);
+  const [trades, setTrades] = useState<TradeRow[]>([]);
+  const [lastSignal, setLastSignal] = useState<Signal | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // refs mirrored for the socket callbacks
+  const socketRef = useRef<DerivSocket | null>(null);
+  const symbolRef = useRef(symbol);
+  const ticksRef = useRef<TickPoint[]>([]);
+  const modeRef = useRef(mode);
+  const runningRef = useRef(false);
+  const busyRef = useRef(false);
+  const cfgRef = useRef({ strategy, minConfidence, analysisWindow, risk });
+  const statsRef = useRef({ totalPnl: 0, consecutiveLosses: 0 });
+  const lastStakeRef = useRef<number | null>(null);
+  const lastWasLossRef = useRef(false);
+  const openContractsRef = useRef(new Map<number, { stake: number }>());
+  const currencyRef = useRef("USD");
+
+  useEffect(() => {
+    cfgRef.current = { strategy, minConfidence, analysisWindow, risk };
+  }, [strategy, minConfidence, analysisWindow, risk]);
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  // Load saved credentials (browser only).
+  useEffect(() => {
+    const savedApp = localStorage.getItem(STORAGE_APP_ID);
+    const savedToken = localStorage.getItem(STORAGE_TOKEN);
+    if (savedApp) setAppId(savedApp);
+    if (savedToken) {
+      setToken(savedToken);
+      setRemember(true);
+    }
+  }, []);
+  useEffect(() => {
+    if (appId) localStorage.setItem(STORAGE_APP_ID, appId);
+  }, [appId]);
+  useEffect(() => {
+    if (remember && token) localStorage.setItem(STORAGE_TOKEN, token);
+    else localStorage.removeItem(STORAGE_TOKEN);
+  }, [remember, token]);
+
+  const setBusyBoth = (v: boolean) => {
+    busyRef.current = v;
+    setBusy(v);
+  };
+
+  const stopBot = useCallback((message?: string) => {
+    runningRef.current = false;
+    setRunning(false);
+    if (message) toast.warning(message);
+  }, []);
+
+  // ---------- trade settlement
+  const handleContract = useCallback(
+    (msg: ProposalOpenContractResponse) => {
+      const c = msg.proposal_open_contract;
+      if (!c?.contract_id) return;
+      const id = c.contract_id;
+      const tracked = openContractsRef.current.get(id);
+      if (!tracked) return;
+      const entry = num(c.entry_spot);
+      const exit = num(c.exit_spot);
+      const profit = num(c.profit);
+      const sold = c.is_sold === 1;
+
+      setTrades((rows) =>
+        rows.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                entry: entry ?? r.entry,
+                exit: exit ?? r.exit,
+                pnl: profit ?? r.pnl,
+                status: sold ? ((profit ?? 0) > 0 ? "WIN" : "LOSS") : "OPEN",
+              }
+            : r,
+        ),
+      );
+
+      if (!sold) return;
+      openContractsRef.current.delete(id);
+      if (msg.subscription?.id) socketRef.current?.fire({ forget: msg.subscription.id });
+
+      const pnl = profit ?? 0;
+      const lost = pnl <= 0;
+      statsRef.current = {
+        totalPnl: Math.round((statsRef.current.totalPnl + pnl) * 100) / 100,
+        consecutiveLosses: lost ? statsRef.current.consecutiveLosses + 1 : 0,
+      };
+      lastStakeRef.current = tracked.stake;
+      lastWasLossRef.current = lost;
+      setBusyBoth(false);
+
+      if (runningRef.current) {
+        const { risk: r } = cfgRef.current;
+        const upcoming = nextStake(r, tracked.stake, lost);
+        const reason = stopReason(r, statsRef.current, upcoming);
+        if (reason) stopBot(STOP_MESSAGES[reason]);
+      }
+    },
+    [stopBot],
+  );
+
+  // ---------- trading decision on each tick
+  const maybeTrade = useCallback(async () => {
+    if (!runningRef.current || busyRef.current || modeRef.current !== "auth") return;
+    const sock = socketRef.current;
+    if (!sock?.isOpen) return;
+    const { strategy: s, minConfidence: mc, analysisWindow: w, risk: r } = cfgRef.current;
+    const signal = analyze(s, ticksRef.current, w);
+    setLastSignal(signal);
+    if (!passesFilter(signal, mc) || !signal.contractType) return;
+
+    const stake = nextStake(r, lastStakeRef.current, lastWasLossRef.current);
+    const reason = stopReason(r, statsRef.current, stake);
+    if (reason) {
+      stopBot(STOP_MESSAGES[reason]);
+      return;
+    }
+
+    setBusyBoth(true);
+    try {
+      const prop = await sock.send<ProposalResponse>({
+        proposal: 1,
+        amount: stake,
+        basis: "stake",
+        contract_type: signal.contractType,
+        currency: currencyRef.current,
+        duration: signal.duration,
+        duration_unit: "t",
+        underlying_symbol: symbolRef.current,
+      });
+      if (!runningRef.current || !prop.proposal) {
+        setBusyBoth(false);
+        return;
+      }
+      const bought = await sock.send<BuyResponse>({ buy: prop.proposal.id, price: prop.proposal.ask_price });
+      const b = bought.buy;
+      if (!b) throw new Error("Compra não confirmada");
+      openContractsRef.current.set(b.contract_id, { stake: b.buy_price });
+      setBalance((prev) => (prev ? { ...prev, value: b.balance_after } : prev));
+      setTrades((rows) =>
+        [
+          {
+            id: b.contract_id,
+            time: b.purchase_time * 1000,
+            symbol: symbolRef.current,
+            type: signal.contractType!,
+            entry: null,
+            exit: null,
+            stake: b.buy_price,
+            pnl: null,
+            status: "OPEN" as const,
+          },
+          ...rows,
+        ].slice(0, 200),
+      );
+      sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
+    } catch (e) {
+      setBusyBoth(false);
+      toast.error(e instanceof Error ? e.message : "Falha ao enviar ordem");
+    }
+  }, [stopBot]);
+
+  // ---------- message router
+  const onMessage = useCallback(
+    (msg: DerivResponse) => {
+      if (msg.error && msg.msg_type !== "ping") {
+        if (msg.msg_type === "tick" || msg.msg_type === "history") toast.error(msg.error.message);
+        return;
+      }
+      switch (msg.msg_type) {
+        case "history": {
+          const h = (msg as HistoryResponse).history;
+          const pip = (msg as HistoryResponse).pip_size ?? 2;
+          if (!h || (msg.echo_req as { ticks_history?: string }).ticks_history !== symbolRef.current) return;
+          const pts: TickPoint[] = h.prices.map((q, i) => ({ quote: q, epoch: h.times[i] ?? 0, pipSize: pip }));
+          ticksRef.current = pts.slice(-MAX_TICKS);
+          setTicks(ticksRef.current);
+          break;
+        }
+        case "tick": {
+          const t = msg.tick;
+          if (!t || t.symbol !== symbolRef.current) return;
+          const last = ticksRef.current[ticksRef.current.length - 1];
+          if (last && last.epoch >= t.epoch) return;
+          ticksRef.current = [...ticksRef.current, { quote: t.quote, epoch: t.epoch, pipSize: t.pip_size }].slice(
+            -MAX_TICKS,
+          );
+          setTicks(ticksRef.current);
+          if (runningRef.current) void maybeTrade();
+          else setLastSignal(analyze(cfgRef.current.strategy, ticksRef.current, cfgRef.current.analysisWindow));
+          break;
+        }
+        case "balance": {
+          const b = (msg as BalanceResponse).balance;
+          if (b) {
+            currencyRef.current = b.currency || currencyRef.current;
+            setBalance({ value: b.balance, currency: b.currency });
+          }
+          break;
+        }
+        case "proposal_open_contract":
+          handleContract(msg as ProposalOpenContractResponse);
+          break;
+      }
+    },
+    [handleContract, maybeTrade],
+  );
+
+  const subscribeMarket = useCallback((sock: DerivSocket, sym: string) => {
+    sock.fire({ ticks_history: sym, count: 200, end: "latest", style: "ticks" });
+    sock.fire({ ticks: sym, subscribe: 1 });
+  }, []);
+
+  const openSocket = useCallback(
+    (getUrl: () => Promise<string>, nextMode: "public" | "auth") => {
+      socketRef.current?.close();
+      setPing(null);
+      const sock: DerivSocket = new DerivSocket({
+        getUrl,
+        onStatus: setStatus,
+        onPing: setPing,
+        onError: (m) => toast.error(m),
+        onOpen: () => {
+          subscribeMarket(sock, symbolRef.current);
+          if (nextMode === "auth") {
+            sock.fire({ balance: 1, subscribe: 1 });
+            // Re-attach to contracts still open after a reconnect.
+            openContractsRef.current.forEach((_, id) =>
+              sock.fire({ proposal_open_contract: 1, contract_id: id, subscribe: 1 }),
+            );
+          }
+        },
+      });
+      sock.subscribe(onMessage);
+      socketRef.current = sock;
+      modeRef.current = nextMode;
+      setMode(nextMode);
+      void sock.connect();
+    },
+    [onMessage, subscribeMarket],
+  );
+
+  const connectPublic = useCallback(() => {
+    openSocket(async () => DERIV_PUBLIC_WS, "public");
+  }, [openSocket]);
+
+  // Live market data from the start, without login.
+  useEffect(() => {
+    connectPublic();
+    return () => socketRef.current?.close();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const connectAccount = useCallback(
+    async (targetEnv: AccountType = env) => {
+      const t = token.trim();
+      const a = appId.trim();
+      if (!t || !a) {
+        toast.error("Insira o App ID e o Token de API.");
+        return;
+      }
+      setAuthBusy(true);
+      try {
+        const accounts = await fetchAccounts(t, a);
+        const match =
+          accounts.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
+          accounts.find((acc) => acc.account_type === targetEnv);
+        if (!match) {
+          toast.error(
+            targetEnv === "demo"
+              ? "Não encontrámos uma conta Demo nesta credencial."
+              : "Não encontrámos uma Conta Real nesta credencial.",
+          );
+          return;
+        }
+        setAccount(match);
+        currencyRef.current = match.currency || "USD";
+        setBalance({ value: match.balance, currency: match.currency });
+        openSocket(() => fetchOtpUrl(t, a, match.account_id), "auth");
+        toast.success(`Ligado à conta ${targetEnv === "demo" ? "Demo" : "Real"} ${match.account_id}`);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Falha na autenticação");
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [appId, env, openSocket, token],
+  );
+
+  const disconnectAccount = useCallback(() => {
+    stopBot();
+    setAccount(null);
+    setBalance(null);
+    connectPublic();
+  }, [connectPublic, stopBot]);
+
+  const changeEnv = useCallback(
+    (next: AccountType) => {
+      if (runningRef.current) return;
+      setEnv(next);
+      if (modeRef.current === "auth") void connectAccount(next);
+    },
+    [connectAccount],
+  );
+
+  const setSymbol = useCallback(
+    (sym: string) => {
+      if (runningRef.current) return;
+      symbolRef.current = sym;
+      setSymbolState(sym);
+      ticksRef.current = [];
+      setTicks([]);
+      const sock = socketRef.current;
+      if (sock?.isOpen) {
+        sock.fire({ forget_all: "ticks" });
+        subscribeMarket(sock, sym);
+      }
+    },
+    [subscribeMarket],
+  );
+
+  const startErrors = useMemo(
+    () =>
+      validateStart({
+        token,
+        appId,
+        connected: status === "connected",
+        authenticated: mode === "auth" && account != null,
+        risk,
+      }),
+    [token, appId, status, mode, account, risk],
+  );
+
+  const startBot = useCallback(() => {
+    if (startErrors.length) {
+      toast.error(startErrors[0]);
+      return false;
+    }
+    statsRef.current = { totalPnl: 0, consecutiveLosses: 0 };
+    lastStakeRef.current = null;
+    lastWasLossRef.current = false;
+    runningRef.current = true;
+    setRunning(true);
+    toast.success("Victoria IA em execução");
+    return true;
+  }, [startErrors]);
+
+  const killSwitch = useCallback(() => {
+    runningRef.current = false;
+    setRunning(false);
+    setBusyBoth(false);
+    socketRef.current?.close();
+    socketRef.current = null;
+    modeRef.current = "off";
+    setMode("off");
+    setPing(null);
+    toast.error("Kill-switch ativado: ordens canceladas e ligação interrompida.", {
+      description: "Contratos já abertos na Deriv terminam no prazo normal.",
+    });
+  }, []);
+
+  const resetSession = useCallback(() => {
+    if (runningRef.current) return;
+    setTrades([]);
+    statsRef.current = { totalPnl: 0, consecutiveLosses: 0 };
+  }, []);
+
+  const stats = useMemo(() => {
+    const closed = trades.filter((t) => t.status !== "OPEN");
+    const wins = closed.filter((t) => t.status === "WIN").length;
+    const losses = closed.length - wins;
+    const pnl = closed.reduce((a, t) => a + (t.pnl ?? 0), 0);
+    return {
+      total: closed.length,
+      wins,
+      losses,
+      winRate: closed.length ? (wins / closed.length) * 100 : 0,
+      pnl: Math.round(pnl * 100) / 100,
+      open: trades.length - closed.length,
+    };
+  }, [trades]);
+
+  return {
+    appId,
+    setAppId,
+    token,
+    setToken,
+    remember,
+    setRemember,
+    env,
+    changeEnv,
+    status,
+    ping,
+    mode,
+    account,
+    balance,
+    authBusy,
+    connectAccount: () => connectAccount(),
+    disconnectAccount,
+    reconnect: () => (account ? connectAccount() : connectPublic()),
+    symbol,
+    setSymbol,
+    ticks,
+    strategy,
+    setStrategy,
+    minConfidence,
+    setMinConfidence,
+    analysisWindow,
+    setAnalysisWindow,
+    risk,
+    setRisk,
+    running,
+    busy,
+    startBot,
+    stopBot: () => stopBot("Bot parado."),
+    killSwitch,
+    resetSession,
+    startErrors,
+    trades,
+    stats,
+    lastSignal,
+  };
+}
+
+export type VictoriaBot = ReturnType<typeof useVictoriaBot>;

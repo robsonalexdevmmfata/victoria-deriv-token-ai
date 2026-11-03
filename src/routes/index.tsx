@@ -1,24 +1,55 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-// No head() here: the home route inherits title/description/og/twitter from
-// __root.tsx, and ships no og:image so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+import { ConnectionHeader } from "@/components/victoria/ConnectionHeader";
+import { ControlPanel } from "@/components/victoria/ControlPanel";
+import { DigitPanel } from "@/components/victoria/DigitPanel";
+import { MarketPanel } from "@/components/victoria/MarketPanel";
+import { KpiGrid, TradesTable } from "@/components/victoria/PerformancePanel";
+import { RiskPanel } from "@/components/victoria/RiskPanel";
+import { StrategyPanel } from "@/components/victoria/StrategyPanel";
+import { useVictoriaBot } from "@/hooks/use-victoria-bot";
+
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Victoria IA — Robô de Negociação Deriv" },
+      {
+        name: "description",
+        content: "Painel de robô de ticks para a Deriv com filtro de confiança, gestão de risco e operações em direto.",
+      },
+      { property: "og:title", content: "Victoria IA — Robô de Negociação Deriv" },
+      {
+        property: "og:description",
+        content: "Estratégias automáticas de ticks na Deriv com filtro de confiança e gestão de risco.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
+  const bot = useVictoriaBot();
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+    <main className="mx-auto max-w-[1440px] space-y-4 p-3 md:p-6">
+      <ConnectionHeader bot={bot} />
+      <KpiGrid bot={bot} />
+      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
+        <div className="space-y-4">
+          <MarketPanel bot={bot} />
+          <DigitPanel bot={bot} />
+          <TradesTable bot={bot} />
+        </div>
+        <aside className="space-y-4">
+          <ControlPanel bot={bot} />
+          <StrategyPanel bot={bot} />
+          <RiskPanel bot={bot} />
+        </aside>
+      </div>
+      <p className="pb-4 text-center text-xs text-muted-foreground">
+        Negociar envolve risco. Teste sempre primeiro na conta Demo.
+      </p>
+    </main>
   );
 }
