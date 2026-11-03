@@ -48,7 +48,7 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
             max={95}
             step={1}
             value={[bot.minConfidence]}
-            onValueChange={([v]) => bot.setMinConfidence(v)}
+            onValueChange={([v]) => v != null && bot.setMinConfidence(v)}
             aria-label="Confiança mínima"
           />
         </div>
@@ -63,7 +63,7 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
             max={100}
             step={5}
             value={[bot.analysisWindow]}
-            onValueChange={([v]) => bot.setAnalysisWindow(v)}
+            onValueChange={([v]) => v != null && bot.setAnalysisWindow(v)}
             disabled={bot.running}
             aria-label="Janela de análise"
           />

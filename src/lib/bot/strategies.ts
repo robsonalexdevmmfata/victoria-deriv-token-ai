@@ -43,7 +43,7 @@ export function bollinger(prices: number[]): Signal {
   const variance = prices.reduce((a, b) => a + (b - mean) ** 2, 0) / prices.length;
   const sd = Math.sqrt(variance);
   if (sd === 0) return none("Mercado sem variação");
-  const last = prices[prices.length - 1];
+  const last = prices[prices.length - 1]!;
   const z = (last - mean) / sd;
   // z = 2 → 75%, z = 3 → 99% (capped)
   const confidence = Math.round(clamp(25 + Math.abs(z) * 25, 0, 99));
@@ -72,7 +72,7 @@ export function momentum(prices: number[]): Signal {
   let streak = 0;
   let dir = 0;
   for (let i = prices.length - 1; i > 0; i--) {
-    const d = Math.sign(prices[i] - prices[i - 1]);
+    const d = Math.sign(prices[i]! - prices[i - 1]!);
     if (d === 0) break;
     if (dir === 0) dir = d;
     if (d !== dir) break;
@@ -81,7 +81,7 @@ export function momentum(prices: number[]): Signal {
   let ups = 0;
   let moves = 0;
   for (let i = 1; i < prices.length; i++) {
-    const d = Math.sign(prices[i] - prices[i - 1]);
+    const d = Math.sign(prices[i]! - prices[i - 1]!);
     if (d !== 0) moves++;
     if (d > 0) ups++;
   }

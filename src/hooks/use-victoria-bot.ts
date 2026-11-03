@@ -256,7 +256,7 @@ export function useVictoriaBot() {
           const h = (msg as HistoryResponse).history;
           const pip = (msg as HistoryResponse).pip_size ?? 2;
           if (!h || (msg.echo_req as { ticks_history?: string }).ticks_history !== symbolRef.current) return;
-          const pts = h.prices.map((q, i) => ({ quote: q, epoch: h.times[i], pipSize: pip }));
+          const pts: TickPoint[] = h.prices.map((q, i) => ({ quote: q, epoch: h.times[i] ?? 0, pipSize: pip }));
           ticksRef.current = pts.slice(-MAX_TICKS);
           setTicks(ticksRef.current);
           break;

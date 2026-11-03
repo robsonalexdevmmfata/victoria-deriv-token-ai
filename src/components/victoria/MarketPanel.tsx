@@ -16,7 +16,7 @@ export function MarketPanel({ bot }: { bot: VictoriaBot }) {
   const data = view.map((t, i) => ({
     i,
     quote: t.quote,
-    up: i > 0 ? t.quote >= view[i - 1].quote : true,
+    up: i > 0 ? t.quote >= view[i - 1]!.quote : true,
   }));
 
   return (

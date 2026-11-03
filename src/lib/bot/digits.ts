@@ -8,7 +8,7 @@ export function lastDigit(quote: number, pipSize: number): number {
 export function digitFrequency(digits: number[]): number[] {
   const counts = new Array(10).fill(0) as number[];
   digits.forEach((d) => {
-    if (d >= 0 && d <= 9) counts[d]++;
+    if (d >= 0 && d <= 9) counts[d] = (counts[d] ?? 0) + 1;
   });
   const total = digits.length || 1;
   return counts.map((c) => (c / total) * 100);
