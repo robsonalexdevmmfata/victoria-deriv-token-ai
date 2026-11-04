@@ -1,0 +1,85 @@
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+
+import type { AiVerdict } from "@/lib/bot/ai";
+
+const contract = z.enum(["CALL", "PUT", "DIGITEVEN", "DIGITODD"]);
+
+const inputSchema = z.object({
+  symbol: z.string().max(40),
+  strategy: z.string().max(40),
+  signal: z.object({
+    contractType: contract,
+    confidence: z.number(),
+    reason: z.string().max(200),
+    duration: z.number(),
+  }),
+  market: z.object({
+    quotes: z.array(z.number()).max(100),
+    ups: z.number(),
+    downs: z.number(),
+    lastDigits: z.array(z.number()).max(40),
+    evenShare: z.number(),
+    avgAbsMove: z.number(),
+  }),
+  recentResults: z
+    .array(z.object({ type: z.string().max(20), result: z.enum(["WIN", "LOSS"]), pnl: z.number() }))
+    .max(20),
+  consecutiveLosses: z.number(),
+});
+
+export type ConfirmTradeInput = z.infer<typeof inputSchema>;
+
+const verdictSchema = z.object({
+  decision: z.enum(["CALL", "PUT", "DIGITEVEN", "DIGITODD", "SKIP"]),
+  confidence: z.number(),
+  reason: z.string(),
+});
+
+const SYSTEM = `És a Victoria IA, um filtro de risco para entradas de ticks na Deriv (índices sintéticos).
+Recebes um sinal de uma estratégia estatística e os ticks mais recentes. A tua função é PROTEGER o saldo:
+- Aprova (decision = o mesmo contractType do sinal) apenas quando os dados confirmam claramente o sinal.
+- Caso contrário devolve decision = "SKIP". Na dúvida, SKIP. É melhor perder uma entrada do que perder dinheiro.
+- Considera: tendência recente (ups/downs), volatilidade (avgAbsMove), distribuição de dígitos (evenShare, lastDigits),
+  sequência de derrotas recentes (consecutiveLosses) e resultados anteriores do mesmo tipo de contrato.
+- Para CALL/PUT a duração é em ticks; para DIGITEVEN/DIGITODD é 1 tick.
+- confidence: 0–100, a tua certeza honesta. reason: uma frase curta em português de Portugal.`;
+
+export const confirmTrade = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => inputSchema.parse(d))
+  .handler(async ({ data }): Promise<AiVerdict> => {
+    const apiKey = process.env["GROQ_API_KEY"];
+    if (!apiKey) return { decision: "SKIP", confidence: 0, reason: "Chave da Groq não configurada", failed: true };
+
+    const { createGroq } = await import("@ai-sdk/groq");
+    const { generateText, Output } = await import("ai");
+    const groq = createGroq({ apiKey });
+
+    try {
+      const result = await generateText({
+        model: groq("openai/gpt-oss-120b"),
+        system: SYSTEM,
+        prompt: JSON.stringify(data),
+        output: Output.object({ schema: verdictSchema }),
+        providerOptions: { groq: { reasoningEffort: "low", structuredOutputs: true, strictJsonSchema: true } },
+        maxRetries: 0,
+        // A stale verdict is useless on tick contracts: give up quickly and skip the entry.
+        abortSignal: AbortSignal.timeout(8_000),
+      });
+      const v = result.output;
+      return {
+        decision: v.decision,
+        confidence: Math.max(0, Math.min(100, Math.round(v.confidence))),
+        reason: v.reason.slice(0, 240),
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("Groq confirmTrade failed:", msg);
+      const reason = /429|rate limit/i.test(msg)
+        ? "Limite de pedidos da Groq atingido — a aguardar"
+        : /timeout|abort/i.test(msg)
+          ? "A IA demorou demasiado — entrada ignorada"
+          : "IA indisponível — entrada ignorada";
+      return { decision: "SKIP", confidence: 0, reason, failed: true };
+    }
+  });
