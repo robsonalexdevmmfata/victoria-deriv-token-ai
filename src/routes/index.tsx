@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { ChatBubble } from "@/components/victoria/ChatBubble";
 import { ConnectionHeader } from "@/components/victoria/ConnectionHeader";
 import { ControlPanel } from "@/components/victoria/ControlPanel";
 import { DigitPanel } from "@/components/victoria/DigitPanel";
@@ -50,6 +51,7 @@ function Index() {
       <p className="pb-4 text-center text-xs text-muted-foreground">
         Negociar envolve risco. Teste sempre primeiro na conta Demo.
       </p>
+      <ChatBubble bot={bot} />
     </main>
   );
 }
