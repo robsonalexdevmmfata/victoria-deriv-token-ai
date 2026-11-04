@@ -5,7 +5,8 @@ export type AccountType = "demo" | "real";
 
 export interface DerivAccount {
   account_id: string;
-  balance: number;
+  /** REST returns a decimal string, e.g. "9836.90". */
+  balance: number | string;
   currency: string;
   group: string;
   status: "active" | "inactive";

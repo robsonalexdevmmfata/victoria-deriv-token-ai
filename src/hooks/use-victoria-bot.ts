@@ -220,7 +220,8 @@ export function useVictoriaBot() {
       const b = bought.buy;
       if (!b) throw new Error("Compra não confirmada");
       openContractsRef.current.set(b.contract_id, { stake: b.buy_price });
-      setBalance((prev) => (prev ? { ...prev, value: b.balance_after } : prev));
+      const after = num(b.balance_after);
+      if (after != null) setBalance((prev) => (prev ? { ...prev, value: after } : prev));
       setTrades((rows) =>
         [
           {
@@ -278,7 +279,8 @@ export function useVictoriaBot() {
           const b = (msg as BalanceResponse).balance;
           if (b) {
             currencyRef.current = b.currency || currencyRef.current;
-            setBalance({ value: b.balance, currency: b.currency });
+            const v = num(b.balance);
+            if (v != null) setBalance({ value: v, currency: b.currency });
           }
           break;
         }
@@ -359,7 +361,7 @@ export function useVictoriaBot() {
         }
         setAccount(match);
         currencyRef.current = match.currency || "USD";
-        setBalance({ value: match.balance, currency: match.currency });
+        setBalance({ value: num(match.balance) ?? 0, currency: match.currency });
         openSocket(() => fetchOtpUrl(t, a, match.account_id), "auth");
         toast.success(`Ligado à conta ${targetEnv === "demo" ? "Demo" : "Real"} ${match.account_id}`);
       } catch (e) {
