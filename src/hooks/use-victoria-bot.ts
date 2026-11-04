@@ -299,6 +299,7 @@ export function useVictoriaBot() {
       );
       sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
     } catch (e) {
+      setAiThinking(false);
       setBusyBoth(false);
       toast.error(e instanceof Error ? e.message : "Falha ao enviar ordem");
     }
@@ -406,10 +407,12 @@ export function useVictoriaBot() {
       }
       setAuthBusy(true);
       try {
-        const accounts = await fetchAccounts(t, a);
+        const list = await fetchAccounts(t, a);
+        setAccounts(list);
+        credsRef.current = { token: t, appId: a };
         const match =
-          accounts.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
-          accounts.find((acc) => acc.account_type === targetEnv);
+          list.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
+          list.find((acc) => acc.account_type === targetEnv);
         if (!match) {
           toast.error(
             targetEnv === "demo"
@@ -432,9 +435,37 @@ export function useVictoriaBot() {
     [appId, env, openSocket, token],
   );
 
+  // Keep both Demo and Real balances fresh while logged in (the active one is also live via WebSocket).
+  const authed = mode === "auth" && account != null;
+  useEffect(() => {
+    if (!authed) return;
+    const id = setInterval(() => {
+      const c = credsRef.current;
+      if (!c) return;
+      fetchAccounts(c.token, c.appId)
+        .then(setAccounts)
+        .catch(() => {});
+    }, ACCOUNTS_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [authed]);
+
+  /** Balance per account type: live value for the active account, last REST value for the other. */
+  const balances = useMemo(() => {
+    const pick = (type: AccountType) => {
+      const acc = accounts.find((x) => x.account_type === type && x.status === "active") ??
+        accounts.find((x) => x.account_type === type);
+      if (!acc) return null;
+      const live = account?.account_id === acc.account_id && balance ? balance.value : null;
+      return { accountId: acc.account_id, currency: acc.currency, value: live ?? num(acc.balance) ?? 0 };
+    };
+    return { demo: pick("demo"), real: pick("real") };
+  }, [accounts, account, balance]);
+
   const disconnectAccount = useCallback(() => {
     stopBot();
     setAccount(null);
+    setAccounts([]);
+    credsRef.current = null;
     setBalance(null);
     connectPublic();
   }, [connectPublic, stopBot]);
