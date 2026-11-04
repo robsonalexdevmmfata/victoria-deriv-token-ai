@@ -44,7 +44,7 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
                 Saldo {authed ? `· ${bot.account!.account_id}` : ""}
               </div>
               <div className="tabular text-sm font-semibold">
-                {bot.balance ? `${bot.balance.value.toFixed(2)} ${bot.balance.currency}` : "—"}
+                {bot.balance ? `${Number(bot.balance.value).toFixed(2)} ${bot.balance.currency}` : "—"}
               </div>
             </div>
           </div>
@@ -58,7 +58,7 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
             id="app-id"
             value={bot.appId}
             onChange={(e) => bot.setAppId(e.target.value)}
-            placeholder="Ex.: 12345"
+            placeholder="Ex.: 34QZfej35Xyyw…"
             disabled={locked || !!authed}
             className="tabular"
           />
