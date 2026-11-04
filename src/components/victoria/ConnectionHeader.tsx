@@ -37,17 +37,18 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
 
         <div className="flex flex-wrap items-center gap-3">
           <StatusPill status={bot.status} ping={bot.ping} mode={bot.mode} />
-          <div className="flex items-center gap-2 rounded-xl border bg-background/60 px-3 py-2">
-            <Wallet className="size-4 text-muted-foreground" />
-            <div className="leading-tight">
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Saldo {authed ? `· ${bot.account!.account_id}` : ""}
-              </div>
-              <div className="tabular text-sm font-semibold">
-                {bot.balance ? `${Number(bot.balance.value).toFixed(2)} ${bot.balance.currency}` : "—"}
-              </div>
-            </div>
-          </div>
+          <BalancePill
+            label="Saldo Demo"
+            data={bot.balances.demo}
+            active={!!authed && bot.account!.account_type === "demo"}
+            tone="primary"
+          />
+          <BalancePill
+            label="Saldo Real"
+            data={bot.balances.real}
+            active={!!authed && bot.account!.account_type === "real"}
+            tone="warning"
+          />
         </div>
       </div>
 
@@ -136,6 +137,48 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
         </div>
       </div>
     </header>
+  );
+}
+
+function BalancePill({
+  label,
+  data,
+  active,
+  tone,
+}: {
+  label: string;
+  data: VictoriaBot["balances"]["demo"];
+  active: boolean;
+  tone: "primary" | "warning";
+}) {
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-2 rounded-xl border bg-background/60 px-3 py-2",
+        active && (tone === "primary" ? "border-primary/60" : "border-warning/60"),
+      )}
+    >
+      <Wallet className={cn("size-4", active ? (tone === "primary" ? "text-primary" : "text-warning") : "text-muted-foreground")} />
+      <div className="leading-tight">
+        <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+          {label}
+          {active && (
+            <span
+              className={cn(
+                "rounded px-1 text-[9px] font-bold",
+                tone === "primary" ? "bg-primary text-primary-foreground" : "bg-warning text-warning-foreground",
+              )}
+            >
+              ATIVA
+            </span>
+          )}
+        </div>
+        <div className="tabular text-sm font-semibold">
+          {data ? `${data.value.toFixed(2)} ${data.currency}` : "—"}
+        </div>
+        {data && <div className="tabular text-[10px] text-muted-foreground">{data.accountId}</div>}
+      </div>
+    </div>
   );
 }
 
