@@ -205,7 +205,8 @@ export function useVictoriaBot() {
     if (!runningRef.current || busyRef.current || modeRef.current !== "auth") return;
     const sock = socketRef.current;
     if (!sock?.isOpen) return;
-    const { strategy: s, minConfidence: mc, analysisWindow: w, risk: r } = cfgRef.current;
+    const { strategy: s, minConfidence: mc, analysisWindow: w, risk: r, aiConfirm: useAi, aiMinConfidence: aiMin } =
+      cfgRef.current;
     const signal = analyze(s, ticksRef.current, w);
     setLastSignal(signal);
     if (!passesFilter(signal, mc) || !signal.contractType) return;
@@ -216,9 +217,50 @@ export function useVictoriaBot() {
       stopBot(STOP_MESSAGES[reason]);
       return;
     }
+    if (useAi && !canAskAi(aiRejectedAtRef.current, Date.now())) return;
 
     setBusyBoth(true);
     try {
+      if (useAi) {
+        setAiThinking(true);
+        const verdict = await confirmTrade({
+          data: {
+            symbol: symbolRef.current,
+            strategy: s,
+            signal: {
+              contractType: signal.contractType,
+              confidence: signal.confidence,
+              reason: signal.reason,
+              duration: signal.duration,
+            },
+            market: summarizeTicks(ticksRef.current),
+            recentResults: tradesRef.current
+              .filter((t) => t.status !== "OPEN")
+              .slice(0, 10)
+              .map((t) => ({ type: t.type, result: t.status as "WIN" | "LOSS", pnl: t.pnl ?? 0 })),
+            consecutiveLosses: statsRef.current.consecutiveLosses,
+          },
+        }).catch(
+          (e): AiVerdict => ({
+            decision: "SKIP",
+            confidence: 0,
+            reason: e instanceof Error ? e.message : "IA indisponível",
+            failed: true,
+          }),
+        );
+        setAiThinking(false);
+        setLastAiVerdict({ ...verdict, at: Date.now(), asked: signal.contractType });
+        if (!aiAllows(signal, verdict, aiMin)) {
+          aiRejectedAtRef.current = Date.now();
+          setBusyBoth(false);
+          return;
+        }
+        aiRejectedAtRef.current = null;
+      }
+      if (!runningRef.current) {
+        setBusyBoth(false);
+        return;
+      }
       const prop = await sock.send<ProposalResponse>({
         proposal: 1,
         amount: stake,
