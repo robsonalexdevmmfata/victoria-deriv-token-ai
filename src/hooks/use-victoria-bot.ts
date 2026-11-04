@@ -17,6 +17,10 @@ import type {
 } from "@/lib/deriv/types";
 import { analyze, passesFilter, type PricePoint, type Signal, type StrategyId } from "@/lib/bot/strategies";
 import { nextStake, stopReason, STOP_MESSAGES, validateStart, type RiskConfig } from "@/lib/bot/risk";
+import { aiAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
+import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
+
+const ACCOUNTS_REFRESH_MS = 30_000;
 
 export interface TickPoint extends PricePoint {
   epoch: number;
@@ -56,8 +60,15 @@ export function useVictoriaBot() {
   const [ping, setPing] = useState<number | null>(null);
   const [mode, setMode] = useState<"public" | "auth" | "off">("off");
   const [account, setAccount] = useState<DerivAccount | null>(null);
+  const [accounts, setAccounts] = useState<DerivAccount[]>([]);
   const [balance, setBalance] = useState<{ value: number; currency: string } | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+
+  // --- AI (Groq) confirmation
+  const [aiConfirm, setAiConfirm] = useState(true);
+  const [aiMinConfidence, setAiMinConfidence] = useState(70);
+  const [lastAiVerdict, setLastAiVerdict] = useState<(AiVerdict & { at: number; asked: string }) | null>(null);
+  const [aiThinking, setAiThinking] = useState(false);
 
   // --- market
   const [symbol, setSymbolState] = useState("R_100");
@@ -89,16 +100,22 @@ export function useVictoriaBot() {
   const modeRef = useRef(mode);
   const runningRef = useRef(false);
   const busyRef = useRef(false);
-  const cfgRef = useRef({ strategy, minConfidence, analysisWindow, risk });
+  const cfgRef = useRef({ strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence });
   const statsRef = useRef({ totalPnl: 0, consecutiveLosses: 0 });
   const lastStakeRef = useRef<number | null>(null);
   const lastWasLossRef = useRef(false);
   const openContractsRef = useRef(new Map<number, { stake: number }>());
   const currencyRef = useRef("USD");
+  const aiRejectedAtRef = useRef<number | null>(null);
+  const tradesRef = useRef<TradeRow[]>([]);
+  const credsRef = useRef<{ token: string; appId: string } | null>(null);
 
   useEffect(() => {
-    cfgRef.current = { strategy, minConfidence, analysisWindow, risk };
-  }, [strategy, minConfidence, analysisWindow, risk]);
+    cfgRef.current = { strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence };
+  }, [strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence]);
+  useEffect(() => {
+    tradesRef.current = trades;
+  }, [trades]);
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
@@ -188,7 +205,8 @@ export function useVictoriaBot() {
     if (!runningRef.current || busyRef.current || modeRef.current !== "auth") return;
     const sock = socketRef.current;
     if (!sock?.isOpen) return;
-    const { strategy: s, minConfidence: mc, analysisWindow: w, risk: r } = cfgRef.current;
+    const { strategy: s, minConfidence: mc, analysisWindow: w, risk: r, aiConfirm: useAi, aiMinConfidence: aiMin } =
+      cfgRef.current;
     const signal = analyze(s, ticksRef.current, w);
     setLastSignal(signal);
     if (!passesFilter(signal, mc) || !signal.contractType) return;
@@ -199,9 +217,50 @@ export function useVictoriaBot() {
       stopBot(STOP_MESSAGES[reason]);
       return;
     }
+    if (useAi && !canAskAi(aiRejectedAtRef.current, Date.now())) return;
 
     setBusyBoth(true);
     try {
+      if (useAi) {
+        setAiThinking(true);
+        const verdict = await confirmTrade({
+          data: {
+            symbol: symbolRef.current,
+            strategy: s,
+            signal: {
+              contractType: signal.contractType,
+              confidence: signal.confidence,
+              reason: signal.reason,
+              duration: signal.duration,
+            },
+            market: summarizeTicks(ticksRef.current),
+            recentResults: tradesRef.current
+              .filter((t) => t.status !== "OPEN")
+              .slice(0, 10)
+              .map((t) => ({ type: t.type, result: t.status as "WIN" | "LOSS", pnl: t.pnl ?? 0 })),
+            consecutiveLosses: statsRef.current.consecutiveLosses,
+          },
+        }).catch(
+          (e): AiVerdict => ({
+            decision: "SKIP",
+            confidence: 0,
+            reason: e instanceof Error ? e.message : "IA indisponível",
+            failed: true,
+          }),
+        );
+        setAiThinking(false);
+        setLastAiVerdict({ ...verdict, at: Date.now(), asked: signal.contractType });
+        if (!aiAllows(signal, verdict, aiMin)) {
+          aiRejectedAtRef.current = Date.now();
+          setBusyBoth(false);
+          return;
+        }
+        aiRejectedAtRef.current = null;
+      }
+      if (!runningRef.current) {
+        setBusyBoth(false);
+        return;
+      }
       const prop = await sock.send<ProposalResponse>({
         proposal: 1,
         amount: stake,
@@ -240,6 +299,7 @@ export function useVictoriaBot() {
       );
       sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
     } catch (e) {
+      setAiThinking(false);
       setBusyBoth(false);
       toast.error(e instanceof Error ? e.message : "Falha ao enviar ordem");
     }
@@ -347,10 +407,12 @@ export function useVictoriaBot() {
       }
       setAuthBusy(true);
       try {
-        const accounts = await fetchAccounts(t, a);
+        const list = await fetchAccounts(t, a);
+        setAccounts(list);
+        credsRef.current = { token: t, appId: a };
         const match =
-          accounts.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
-          accounts.find((acc) => acc.account_type === targetEnv);
+          list.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
+          list.find((acc) => acc.account_type === targetEnv);
         if (!match) {
           toast.error(
             targetEnv === "demo"
@@ -373,9 +435,37 @@ export function useVictoriaBot() {
     [appId, env, openSocket, token],
   );
 
+  // Keep both Demo and Real balances fresh while logged in (the active one is also live via WebSocket).
+  const authed = mode === "auth" && account != null;
+  useEffect(() => {
+    if (!authed) return;
+    const id = setInterval(() => {
+      const c = credsRef.current;
+      if (!c) return;
+      fetchAccounts(c.token, c.appId)
+        .then(setAccounts)
+        .catch(() => {});
+    }, ACCOUNTS_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [authed]);
+
+  /** Balance per account type: live value for the active account, last REST value for the other. */
+  const balances = useMemo(() => {
+    const pick = (type: AccountType) => {
+      const acc = accounts.find((x) => x.account_type === type && x.status === "active") ??
+        accounts.find((x) => x.account_type === type);
+      if (!acc) return null;
+      const live = account?.account_id === acc.account_id && balance ? balance.value : null;
+      return { accountId: acc.account_id, currency: acc.currency, value: live ?? num(acc.balance) ?? 0 };
+    };
+    return { demo: pick("demo"), real: pick("real") };
+  }, [accounts, account, balance]);
+
   const disconnectAccount = useCallback(() => {
     stopBot();
     setAccount(null);
+    setAccounts([]);
+    credsRef.current = null;
     setBalance(null);
     connectPublic();
   }, [connectPublic, stopBot]);
@@ -466,6 +556,27 @@ export function useVictoriaBot() {
     };
   }, [trades]);
 
+  /** Snapshot of the dashboard sent with every chat message so the AI can give concrete advice. */
+  const getAiContext = useCallback(
+    () => ({
+      ligado: mode === "auth" && account != null,
+      contaAtiva: account ? { tipo: account.account_type, id: account.account_id } : null,
+      saldos: balances,
+      roboEmExecucao: running,
+      ativo: symbol,
+      estrategia: strategy,
+      confiancaMinima: minConfidence,
+      janelaAnalise: analysisWindow,
+      confirmacaoIA: { ativa: aiConfirm, confiancaMinima: aiMinConfidence, ultimoVeredito: lastAiVerdict },
+      gestaoRisco: risk,
+      estatisticas: stats,
+      sinalAtual: lastSignal,
+      ultimasOperacoes: trades.slice(0, 15).map((t) => ({ tipo: t.type, investido: t.stake, lp: t.pnl, estado: t.status })),
+      mercado: summarizeTicks(ticksRef.current, 30),
+    }),
+    [mode, account, balances, running, symbol, strategy, minConfidence, analysisWindow, aiConfirm, aiMinConfidence, lastAiVerdict, risk, stats, lastSignal, trades],
+  );
+
   return {
     appId,
     setAppId,
@@ -479,6 +590,8 @@ export function useVictoriaBot() {
     ping,
     mode,
     account,
+    accounts,
+    balances,
     balance,
     authBusy,
     connectAccount: () => connectAccount(),
@@ -505,6 +618,13 @@ export function useVictoriaBot() {
     trades,
     stats,
     lastSignal,
+    aiConfirm,
+    setAiConfirm,
+    aiMinConfidence,
+    setAiMinConfidence,
+    lastAiVerdict,
+    aiThinking,
+    getAiContext,
   };
 }
 
