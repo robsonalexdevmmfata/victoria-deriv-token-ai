@@ -17,6 +17,10 @@ import type {
 } from "@/lib/deriv/types";
 import { analyze, passesFilter, type PricePoint, type Signal, type StrategyId } from "@/lib/bot/strategies";
 import { nextStake, stopReason, STOP_MESSAGES, validateStart, type RiskConfig } from "@/lib/bot/risk";
+import { aiAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
+import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
+
+const ACCOUNTS_REFRESH_MS = 30_000;
 
 export interface TickPoint extends PricePoint {
   epoch: number;
@@ -56,8 +60,15 @@ export function useVictoriaBot() {
   const [ping, setPing] = useState<number | null>(null);
   const [mode, setMode] = useState<"public" | "auth" | "off">("off");
   const [account, setAccount] = useState<DerivAccount | null>(null);
+  const [accounts, setAccounts] = useState<DerivAccount[]>([]);
   const [balance, setBalance] = useState<{ value: number; currency: string } | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+
+  // --- AI (Groq) confirmation
+  const [aiConfirm, setAiConfirm] = useState(true);
+  const [aiMinConfidence, setAiMinConfidence] = useState(70);
+  const [lastAiVerdict, setLastAiVerdict] = useState<(AiVerdict & { at: number; asked: string }) | null>(null);
+  const [aiThinking, setAiThinking] = useState(false);
 
   // --- market
   const [symbol, setSymbolState] = useState("R_100");
@@ -89,16 +100,22 @@ export function useVictoriaBot() {
   const modeRef = useRef(mode);
   const runningRef = useRef(false);
   const busyRef = useRef(false);
-  const cfgRef = useRef({ strategy, minConfidence, analysisWindow, risk });
+  const cfgRef = useRef({ strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence });
   const statsRef = useRef({ totalPnl: 0, consecutiveLosses: 0 });
   const lastStakeRef = useRef<number | null>(null);
   const lastWasLossRef = useRef(false);
   const openContractsRef = useRef(new Map<number, { stake: number }>());
   const currencyRef = useRef("USD");
+  const aiRejectedAtRef = useRef<number | null>(null);
+  const tradesRef = useRef<TradeRow[]>([]);
+  const credsRef = useRef<{ token: string; appId: string } | null>(null);
 
   useEffect(() => {
-    cfgRef.current = { strategy, minConfidence, analysisWindow, risk };
-  }, [strategy, minConfidence, analysisWindow, risk]);
+    cfgRef.current = { strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence };
+  }, [strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence]);
+  useEffect(() => {
+    tradesRef.current = trades;
+  }, [trades]);
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
