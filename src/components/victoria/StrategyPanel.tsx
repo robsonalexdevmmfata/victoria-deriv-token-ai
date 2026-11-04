@@ -3,6 +3,7 @@ import { BrainCircuit } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { STRATEGIES, contractLabel } from "@/lib/bot/strategies";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
@@ -84,7 +85,72 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
           </div>
           <div className="text-xs text-muted-foreground">{sig?.reason ?? "A aguardar dados…"}</div>
         </div>
+
+        <AiConfirmBox bot={bot} />
       </CardContent>
     </Card>
+  );
+}
+
+function AiConfirmBox({ bot }: { bot: VictoriaBot }) {
+  const v = bot.lastAiVerdict;
+  const approved = v && !v.failed && v.decision === v.asked && v.confidence >= bot.aiMinConfidence;
+  return (
+    <div className="space-y-3 rounded-xl border bg-background/40 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="text-sm font-semibold">Confirmação por IA (Groq)</div>
+          <div className="text-xs text-muted-foreground">A IA aprova ou recusa cada entrada antes da compra.</div>
+        </div>
+        <Switch checked={bot.aiConfirm} onCheckedChange={bot.setAiConfirm} aria-label="Confirmação por IA" />
+      </div>
+
+      {bot.aiConfirm && (
+        <>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Confiança mínima da IA</Label>
+              <span className="tabular text-sm font-semibold text-primary">{bot.aiMinConfidence}%</span>
+            </div>
+            <Slider
+              min={50}
+              max={95}
+              step={1}
+              value={[bot.aiMinConfidence]}
+              onValueChange={([x]) => x != null && bot.setAiMinConfidence(x)}
+              aria-label="Confiança mínima da IA"
+            />
+          </div>
+
+          <div
+            className={cn(
+              "rounded-lg border p-2.5 text-xs",
+              bot.aiThinking
+                ? "border-primary/50"
+                : approved
+                  ? "border-success/50 bg-success/10"
+                  : v
+                    ? "border-destructive/40 bg-destructive/10"
+                    : "",
+            )}
+          >
+            <div className="flex items-center justify-between font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Último veredito</span>
+              {v && !bot.aiThinking && <span className="tabular">{v.confidence}%</span>}
+            </div>
+            <div className="mt-1 text-sm font-semibold">
+              {bot.aiThinking
+                ? "A analisar a entrada…"
+                : v
+                  ? approved
+                    ? `Aprovado · ${contractLabel(v.asked)}`
+                    : `Recusado${v.decision !== "SKIP" && v.decision !== v.asked ? ` · preferia ${contractLabel(v.decision)}` : ""}`
+                  : "Ainda sem pedidos"}
+            </div>
+            {v && !bot.aiThinking && <div className="text-muted-foreground">{v.reason}</div>}
+          </div>
+        </>
+      )}
+    </div>
   );
 }
