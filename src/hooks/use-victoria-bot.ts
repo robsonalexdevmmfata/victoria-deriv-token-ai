@@ -556,6 +556,27 @@ export function useVictoriaBot() {
     };
   }, [trades]);
 
+  /** Snapshot of the dashboard sent with every chat message so the AI can give concrete advice. */
+  const getAiContext = useCallback(
+    () => ({
+      ligado: mode === "auth" && account != null,
+      contaAtiva: account ? { tipo: account.account_type, id: account.account_id } : null,
+      saldos: balances,
+      roboEmExecucao: running,
+      ativo: symbol,
+      estrategia: strategy,
+      confiancaMinima: minConfidence,
+      janelaAnalise: analysisWindow,
+      confirmacaoIA: { ativa: aiConfirm, confiancaMinima: aiMinConfidence, ultimoVeredito: lastAiVerdict },
+      gestaoRisco: risk,
+      estatisticas: stats,
+      sinalAtual: lastSignal,
+      ultimasOperacoes: trades.slice(0, 15).map((t) => ({ tipo: t.type, investido: t.stake, lp: t.pnl, estado: t.status })),
+      mercado: summarizeTicks(ticksRef.current, 30),
+    }),
+    [mode, account, balances, running, symbol, strategy, minConfidence, analysisWindow, aiConfirm, aiMinConfidence, lastAiVerdict, risk, stats, lastSignal, trades],
+  );
+
   return {
     appId,
     setAppId,
@@ -569,6 +590,8 @@ export function useVictoriaBot() {
     ping,
     mode,
     account,
+    accounts,
+    balances,
     balance,
     authBusy,
     connectAccount: () => connectAccount(),
@@ -595,6 +618,13 @@ export function useVictoriaBot() {
     trades,
     stats,
     lastSignal,
+    aiConfirm,
+    setAiConfirm,
+    aiMinConfidence,
+    setAiMinConfidence,
+    lastAiVerdict,
+    aiThinking,
+    getAiContext,
   };
 }
 
