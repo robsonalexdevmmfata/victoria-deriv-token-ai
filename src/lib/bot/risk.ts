@@ -13,7 +13,6 @@ export interface SessionStats {
 }
 
 export interface StartCheckInput {
-  token: string;
   appId: string;
   connected: boolean;
   authenticated: boolean;
@@ -24,9 +23,8 @@ export interface StartCheckInput {
 export function validateStart(input: StartCheckInput): string[] {
   const errors: string[] = [];
   const { risk } = input;
-  if (!input.token.trim()) errors.push("Insira o Token de API da Deriv.");
-  if (!input.appId.trim()) errors.push("Insira o App ID da Deriv.");
-  if (input.token.trim() && input.appId.trim() && !input.authenticated)
+  if (!input.appId.trim()) errors.push("App ID não configurado no servidor (DERIV_APP_ID).");
+  if (input.appId.trim() && !input.authenticated)
     errors.push("Ligue a conta antes de iniciar o bot.");
   else if (input.authenticated && !input.connected) errors.push("A ligação à Deriv está em baixo.");
   if (!(risk.stake >= 0.35)) errors.push("A entrada mínima é 0,35 USD.");
@@ -64,3 +62,4 @@ export const STOP_MESSAGES: Record<StopReason, string> = {
   consecutive_losses: "Disjuntor: limite de perdas consecutivas atingido — bot parado.",
   stake_exceeds_stop_loss: "A próxima entrada ultrapassaria o Stop Loss — bot parado.",
 };
+

@@ -3,6 +3,16 @@ import type { DerivAccount, DerivRestError } from "./types";
 export const DERIV_API_BASE = "https://api.derivws.com";
 export const DERIV_PUBLIC_WS = "wss://api.derivws.com/trading/v1/options/ws/public";
 
+/** Erro da API REST da Deriv com o status HTTP, para as rotas do servidor o repassarem. */
+export class DerivApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "DerivApiError";
+    this.status = status;
+  }
+}
+
 function headers(token: string, appId: string): HeadersInit {
   return {
     Authorization: `Bearer ${token}`,
@@ -28,7 +38,7 @@ export async function fetchAccounts(token: string, appId: string): Promise<Deriv
     method: "GET",
     headers: headers(token, appId),
   });
-  if (!res.ok) throw new Error(await readError(res));
+  if (!res.ok) throw new DerivApiError(res.status, await readError(res));
   const body = (await res.json()) as { data?: DerivAccount[] };
   return body.data ?? [];
 }
@@ -39,7 +49,7 @@ export async function fetchOtpUrl(token: string, appId: string, accountId: strin
     `${DERIV_API_BASE}/trading/v1/options/accounts/${encodeURIComponent(accountId)}/otp`,
     { method: "POST", headers: headers(token, appId) },
   );
-  if (!res.ok) throw new Error(await readError(res));
+  if (!res.ok) throw new DerivApiError(res.status, await readError(res));
   const body = (await res.json()) as { data?: { url?: string } };
   if (!body.data?.url) throw new Error("A Deriv não devolveu o endereço de ligação");
   return body.data.url;

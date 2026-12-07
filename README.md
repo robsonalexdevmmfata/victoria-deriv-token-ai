@@ -1,8 +1,6 @@
 # Victoria Deriv Token Ai
 
-nome victoria ia vou passar token tbm da deriv abaixo
-
-pat_319381582073c5ea7ff87c09ce279248279d5c34e3be7abf4c763861733e7dd7
+> ⚠️ Segurança: nunca coloque tokens ou chaves de API neste repositório — nem no README, nem no código, nem em comentários. As credenciais da Deriv vivem apenas nas variáveis de ambiente do servidor (`DERIV_APP_ID` e `DERIV_API_TOKEN`, configuradas no projeto Vercel). Se um token vazar para o git, revogue-o na Deriv e gere um novo.
 
 This project was built with [Lovable](https://lovable.dev).
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { DerivSocket } from "@/lib/deriv/socket";
-import { DERIV_PUBLIC_WS, fetchAccounts, fetchOtpUrl } from "@/lib/deriv/rest";
+import { DERIV_PUBLIC_WS } from "@/lib/deriv/rest";
 import type {
   AccountType,
   BalanceResponse,
@@ -39,8 +39,20 @@ export interface TradeRow {
 }
 
 const MAX_TICKS = 300;
-const STORAGE_APP_ID = "victoria.appId";
-const STORAGE_TOKEN = "victoria.token";
+
+/** Resposta de GET /api/connect (o token nunca sai do servidor). */
+export interface ServerAccountSummary {
+  loginid: string;
+  balance: number | string;
+  currency: string;
+}
+
+export interface ConnectResponse {
+  appId: string;
+  accounts: DerivAccount[];
+  demo: ServerAccountSummary | null;
+  real: ServerAccountSummary | null;
+}
 
 const num = (v: unknown): number | null => {
   if (v == null || v === "") return null;
@@ -49,10 +61,8 @@ const num = (v: unknown): number | null => {
 };
 
 export function useVictoriaBot() {
-  // --- credentials & environment
+  // --- credenciais do servidor & ambiente (o token nunca vem para o navegador)
   const [appId, setAppId] = useState("");
-  const [token, setToken] = useState("");
-  const [remember, setRemember] = useState(false);
   const [env, setEnv] = useState<AccountType>("demo");
 
   // --- connection
@@ -63,6 +73,8 @@ export function useVictoriaBot() {
   const [accounts, setAccounts] = useState<DerivAccount[]>([]);
   const [balance, setBalance] = useState<{ value: number; currency: string } | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  /** Último erro de ligação, exibido no cabeçalho (além do toast). */
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // --- AI (Groq) confirmation
   const [aiConfirm, setAiConfirm] = useState(true);
@@ -108,7 +120,6 @@ export function useVictoriaBot() {
   const currencyRef = useRef("USD");
   const aiRejectedAtRef = useRef<number | null>(null);
   const tradesRef = useRef<TradeRow[]>([]);
-  const credsRef = useRef<{ token: string; appId: string } | null>(null);
 
   useEffect(() => {
     cfgRef.current = { strategy, minConfidence, analysisWindow, risk, aiConfirm, aiMinConfidence };
@@ -120,23 +131,44 @@ export function useVictoriaBot() {
     modeRef.current = mode;
   }, [mode]);
 
-  // Load saved credentials (browser only).
-  useEffect(() => {
-    const savedApp = localStorage.getItem(STORAGE_APP_ID);
-    const savedToken = localStorage.getItem(STORAGE_TOKEN);
-    if (savedApp) setAppId(savedApp);
-    if (savedToken) {
-      setToken(savedToken);
-      setRemember(true);
-    }
+  /** Contas + App ID vindos do servidor (o token nunca sai do servidor). */
+  const loadServerAccounts = useCallback(async (): Promise<ConnectResponse> => {
+    const res = await fetch("/api/connect");
+    const body = (await res.json().catch(() => null)) as (ConnectResponse & { error?: string }) | null;
+    if (!res.ok) throw new Error(body?.error ?? `Falha ao ligar à Deriv (${res.status})`);
+    if (!body) throw new Error("O servidor não devolveu as contas");
+    return body;
   }, []);
+
+  /** URL de uso único para o WebSocket autenticado (mintada no servidor). */
+  const requestOtpUrl = useCallback(async (accountId: string): Promise<string> => {
+    const res = await fetch("/api/otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId }),
+    });
+    const body = (await res.json().catch(() => null)) as { url?: string; error?: string } | null;
+    if (!res.ok) throw new Error(body?.error ?? `Falha ao obter ligação (${res.status})`);
+    if (!body?.url) throw new Error("A Deriv não devolveu o endereço de ligação");
+    return body.url;
+  }, []);
+
+  // App ID e saldos (só leitura) vindos do servidor ao abrir o painel.
   useEffect(() => {
-    if (appId) localStorage.setItem(STORAGE_APP_ID, appId);
-  }, [appId]);
-  useEffect(() => {
-    if (remember && token) localStorage.setItem(STORAGE_TOKEN, token);
-    else localStorage.removeItem(STORAGE_TOKEN);
-  }, [remember, token]);
+    let cancelled = false;
+    loadServerAccounts()
+      .then((data) => {
+        if (cancelled) return;
+        setAppId(data.appId);
+        setAccounts(data.accounts);
+      })
+      .catch((e) => {
+        if (!cancelled) setAuthError(e instanceof Error ? e.message : "Falha ao ligar à Deriv");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadServerAccounts]);
 
   const setBusyBoth = (v: boolean) => {
     busyRef.current = v;
@@ -399,40 +431,38 @@ export function useVictoriaBot() {
 
   const connectAccount = useCallback(
     async (targetEnv: AccountType = env) => {
-      const t = token.trim();
-      const a = appId.trim();
-      if (!t || !a) {
-        toast.error("Insira o App ID e o Token de API.");
-        return;
-      }
       setAuthBusy(true);
+      setAuthError(null);
       try {
-        const list = await fetchAccounts(t, a);
-        setAccounts(list);
-        credsRef.current = { token: t, appId: a };
+        const data = await loadServerAccounts();
+        setAppId(data.appId);
+        setAccounts(data.accounts);
         const match =
-          list.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
-          list.find((acc) => acc.account_type === targetEnv);
+          data.accounts.find((acc) => acc.account_type === targetEnv && acc.status === "active") ??
+          data.accounts.find((acc) => acc.account_type === targetEnv);
         if (!match) {
-          toast.error(
+          const msg =
             targetEnv === "demo"
               ? "Não encontrámos uma conta Demo nesta credencial."
-              : "Não encontrámos uma Conta Real nesta credencial.",
-          );
+              : "Não encontrámos uma Conta Real nesta credencial.";
+          setAuthError(msg);
+          toast.error(msg);
           return;
         }
         setAccount(match);
         currencyRef.current = match.currency || "USD";
         setBalance({ value: num(match.balance) ?? 0, currency: match.currency });
-        openSocket(() => fetchOtpUrl(t, a, match.account_id), "auth");
+        openSocket(() => requestOtpUrl(match.account_id), "auth");
         toast.success(`Ligado à conta ${targetEnv === "demo" ? "Demo" : "Real"} ${match.account_id}`);
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Falha na autenticação");
+        const msg = e instanceof Error ? e.message : "Falha na autenticação";
+        setAuthError(msg);
+        toast.error(msg);
       } finally {
         setAuthBusy(false);
       }
     },
-    [appId, env, openSocket, token],
+    [env, loadServerAccounts, openSocket, requestOtpUrl],
   );
 
   // Keep both Demo and Real balances fresh while logged in (the active one is also live via WebSocket).
@@ -440,14 +470,15 @@ export function useVictoriaBot() {
   useEffect(() => {
     if (!authed) return;
     const id = setInterval(() => {
-      const c = credsRef.current;
-      if (!c) return;
-      fetchAccounts(c.token, c.appId)
-        .then(setAccounts)
+      loadServerAccounts()
+        .then((data) => {
+          setAppId(data.appId);
+          setAccounts(data.accounts);
+        })
         .catch(() => {});
     }, ACCOUNTS_REFRESH_MS);
     return () => clearInterval(id);
-  }, [authed]);
+  }, [authed, loadServerAccounts]);
 
   /** Balance per account type: live value for the active account, last REST value for the other. */
   const balances = useMemo(() => {
@@ -465,7 +496,7 @@ export function useVictoriaBot() {
     stopBot();
     setAccount(null);
     setAccounts([]);
-    credsRef.current = null;
+    setAuthError(null);
     setBalance(null);
     connectPublic();
   }, [connectPublic, stopBot]);
@@ -498,13 +529,12 @@ export function useVictoriaBot() {
   const startErrors = useMemo(
     () =>
       validateStart({
-        token,
         appId,
         connected: status === "connected",
         authenticated: mode === "auth" && account != null,
         risk,
       }),
-    [token, appId, status, mode, account, risk],
+    [appId, status, mode, account, risk],
   );
 
   const startBot = useCallback(() => {
@@ -579,11 +609,7 @@ export function useVictoriaBot() {
 
   return {
     appId,
-    setAppId,
-    token,
-    setToken,
-    remember,
-    setRemember,
+    authError,
     env,
     changeEnv,
     status,

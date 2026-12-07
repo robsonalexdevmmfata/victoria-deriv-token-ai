@@ -1,10 +1,8 @@
-import { useState } from "react";
-import { Eye, EyeOff, LogOut, Plug, RefreshCw, Wallet } from "lucide-react";
+import { LogOut, Plug, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -16,7 +14,6 @@ const STATUS_LABEL = {
 } as const;
 
 export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
-  const [showToken, setShowToken] = useState(false);
   const authed = bot.mode === "auth" && bot.account;
   const locked = bot.running || bot.authBusy;
 
@@ -58,39 +55,20 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
           <Input
             id="app-id"
             value={bot.appId}
-            onChange={(e) => bot.setAppId(e.target.value)}
-            placeholder="Ex.: 34QZfej35Xyyw…"
-            disabled={locked || !!authed}
+            placeholder="A obter do servidor…"
+            disabled
+            readOnly
             className="tabular"
           />
         </div>
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <Label htmlFor="api-token">Token de API</Label>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Switch checked={bot.remember} onCheckedChange={bot.setRemember} aria-label="Lembrar neste navegador" />
-              Lembrar neste navegador
-            </label>
-          </div>
-          <div className="relative">
-            <Input
-              id="api-token"
-              type={showToken ? "text" : "password"}
-              value={bot.token}
-              onChange={(e) => bot.setToken(e.target.value)}
-              placeholder="pat_…"
-              autoComplete="off"
-              disabled={locked || !!authed}
-              className="tabular pr-10"
-            />
-            <button
-              type="button"
-              onClick={() => setShowToken((s) => !s)}
-              className="absolute inset-y-0 right-0 grid w-10 place-items-center text-muted-foreground hover:text-foreground"
-              aria-label={showToken ? "Ocultar token" : "Mostrar token"}
-            >
-              {showToken ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-            </button>
+          <Label>Credenciais do servidor</Label>
+          <div className="flex min-h-9 items-center gap-2 rounded-md border bg-background/60 px-3 py-1.5 text-xs text-muted-foreground">
+            <ShieldCheck className="size-4 shrink-0 text-success" />
+            <span>
+              Conta ligada com as credenciais configuradas no servidor. O token nunca sai do servidor nem fica
+              guardado neste navegador.
+            </span>
           </div>
         </div>
 
@@ -136,6 +114,12 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
           )}
         </div>
       </div>
+
+      {bot.authError && (
+        <p role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {bot.authError}
+        </p>
+      )}
     </header>
   );
 }
