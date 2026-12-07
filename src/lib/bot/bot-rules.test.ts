@@ -15,7 +15,7 @@ import {
   withinSchedule,
   type RiskConfig,
 } from "./risk";
-import { accumulator, bollinger, momentum, passesFilter } from "./strategies";
+import { accumulator, analyze, bollinger, momentum, passesFilter } from "./strategies";
 
 const risk: RiskConfig = {
   stake: 1,
@@ -229,6 +229,45 @@ describe("strategies", () => {
     const quotes = Array.from({ length: 25 }, (_, i) => (i % 2 === 0 ? 100 : 110));
     const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
     expect(accumulator(points).contractType).toBe(null);
+  });
+});
+
+describe("analysis window 1–10 ticks", () => {
+  const points = Array.from({ length: 30 }, (_, i) => ({
+    quote: 100 + Math.sin(i / 3) * 0.5,
+    pipSize: 2,
+  }));
+  const strategies = ["bollinger", "momentum", "even_odd", "accumulator"] as const;
+
+  it("never produces NaN or out-of-range confidence with window=1", () => {
+    for (const s of strategies) {
+      const sig = analyze(s, points, 1);
+      expect(Number.isNaN(sig.confidence)).toBe(false);
+      expect(sig.confidence).toBeGreaterThanOrEqual(0);
+      expect(sig.confidence).toBeLessThanOrEqual(99);
+      // Janela de 1 tick não tem amostras suficientes: sem entrada, sem erro.
+      expect(sig.contractType).toBeNull();
+    }
+  });
+
+  it("works for every window from 1 to 10", () => {
+    for (let w = 1; w <= 10; w++) {
+      for (const s of strategies) {
+        const sig = analyze(s, points, w);
+        expect(Number.isNaN(sig.confidence)).toBe(false);
+        expect(sig.confidence).toBeGreaterThanOrEqual(0);
+        expect(sig.confidence).toBeLessThanOrEqual(99);
+      }
+    }
+  });
+
+  it("handles a flat series without NaN", () => {
+    const flat = Array.from({ length: 30 }, () => ({ quote: 100, pipSize: 2 }));
+    for (let w = 1; w <= 10; w++) {
+      const sig = analyze("bollinger", flat, w);
+      expect(Number.isNaN(sig.confidence)).toBe(false);
+      expect(sig.contractType).toBeNull();
+    }
   });
 });
 

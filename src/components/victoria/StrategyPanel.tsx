@@ -66,9 +66,9 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
             <span className="tabular text-sm font-semibold text-primary">{bot.analysisWindow} ticks</span>
           </div>
           <Slider
-            min={10}
-            max={100}
-            step={5}
+            min={1}
+            max={10}
+            step={1}
             value={[bot.analysisWindow]}
             onValueChange={([v]) => v != null && bot.setAnalysisWindow(v)}
             disabled={bot.running}

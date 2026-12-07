@@ -115,7 +115,12 @@ export function useVictoriaBot() {
   // --- strategy & risk
   const [strategy, setStrategy] = useState<StrategyId>("bollinger");
   const [minConfidence, setMinConfidence] = useState(75);
-  const [analysisWindow, setAnalysisWindow] = useState(50);
+  const [analysisWindow, setAnalysisWindowRaw] = useState(10);
+  /** Janela de análise em ticks (1–10). O setter trava o valor no intervalo. */
+  const setAnalysisWindow = useCallback(
+    (v: number) => setAnalysisWindowRaw(Math.min(10, Math.max(1, Math.round(v)))),
+    [],
+  );
   const [risk, setRisk] = useState<RiskConfig>(DEFAULT_RISK);
 
   // --- tipo de contrato (Rise/Fall, Dígito, Acumulador, Multiplicador)
