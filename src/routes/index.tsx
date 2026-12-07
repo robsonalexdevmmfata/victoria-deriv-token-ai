@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { ChatBubble } from "@/components/victoria/ChatBubble";
 import { ConnectionHeader } from "@/components/victoria/ConnectionHeader";
+import { ContractPanel } from "@/components/victoria/ContractPanel";
 import { ControlPanel } from "@/components/victoria/ControlPanel";
 import { DigitPanel } from "@/components/victoria/DigitPanel";
 import { MarketPanel } from "@/components/victoria/MarketPanel";
@@ -44,12 +45,21 @@ function Index() {
         </div>
         <aside className="space-y-4">
           <ControlPanel bot={bot} />
+          <ContractPanel
+            mode={bot.contractMode}
+            onModeChange={bot.setContractMode}
+            cfg={bot.contractCfg}
+            onChange={bot.setContractCfg}
+            running={bot.running}
+            strategy={bot.strategy}
+          />
           <StrategyPanel bot={bot} />
-          <RiskPanel bot={bot} />
+          <RiskPanel risk={bot.risk} onChange={bot.setRisk} running={bot.running} />
         </aside>
       </div>
       <p className="pb-4 text-center text-xs text-muted-foreground">
-        Negociar envolve risco. Teste sempre primeiro na conta Demo.
+        Negociar envolve risco. Teste sempre primeiro na conta Demo. Nenhuma estratégia garante lucro — os
+        resultados passados não preveem resultados futuros.
       </p>
       <ChatBubble bot={bot} />
     </main>

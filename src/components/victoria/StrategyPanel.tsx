@@ -4,13 +4,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { STRATEGIES, contractLabel } from "@/lib/bot/strategies";
+import { STRATEGIES, STRATEGIES_BY_MODE, contractLabel } from "@/lib/bot/strategies";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
 export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
   const sig = bot.lastSignal;
   const passes = sig?.contractType && sig.confidence >= bot.minConfidence;
+  // Só as estratégias compatíveis com o tipo de contrato selecionado.
+  const visible = STRATEGIES.filter((s) => STRATEGIES_BY_MODE[bot.contractMode].includes(s.id));
 
   return (
     <Card className="bg-card/80">
@@ -21,7 +23,7 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="space-y-2" role="radiogroup" aria-label="Estratégia">
-          {STRATEGIES.map((s) => (
+          {visible.map((s) => (
             <button
               key={s.id}
               role="radio"
@@ -38,6 +40,10 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
             </button>
           ))}
         </div>
+        <p className="text-xs text-muted-foreground">
+          Estratégias disponíveis para o tipo de contrato atual. Mude o tipo de contrato no painel
+          “Tipo de Contrato” para ver outras estratégias.
+        </p>
 
         <div className="space-y-3">
           <div className="flex items-center justify-between">

@@ -1,0 +1,237 @@
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Slider } from "@/components/ui/slider";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
+import {
+  CANCELLATION_OPTIONS,
+  CONTRACT_MODES,
+  contractModeLabel,
+  GROWTH_RATES,
+  MULTIPLIERS,
+  type ContractConfig,
+  type ContractMode,
+} from "@/lib/bot/contracts";
+import type { StrategyId } from "@/lib/bot/strategies";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+export function ContractPanel(props: {
+  mode: ContractMode;
+  onModeChange: (m: ContractMode) => void;
+  cfg: ContractConfig;
+  onChange: (c: ContractConfig) => void;
+  running: boolean;
+  strategy: StrategyId;
+}) {
+  const { mode, onModeChange, cfg, onChange, running, strategy } = props;
+  const disabled = running;
+
+  const set = (patch: Partial<ContractConfig>) => onChange({ ...cfg, ...patch });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center justify-between">
+          Tipo de Contrato
+          <Badge variant="secondary">{contractModeLabel(mode)}</Badge>
+        </CardTitle>
+        <CardDescription>
+          Escolhe como o bot entra no mercado. Rise/Fall e Dígito têm vencimento em ticks; Acumulador e
+          Multiplicador não têm vencimento — fecham no take profit/stop loss ou por venda antecipada.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 gap-2">
+          {CONTRACT_MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => onModeChange(m.id)}
+              className={cn(
+                "rounded-lg border p-3 text-left transition-colors",
+                mode === m.id
+                  ? "border-primary bg-primary/10"
+                  : "border-border hover:border-primary/50",
+                disabled && "opacity-50",
+              )}
+            >
+              <div className="font-medium text-sm">{m.name}</div>
+              <div className="text-xs text-muted-foreground mt-1">{m.description}</div>
+            </button>
+          ))}
+        </div>
+
+        {/* Duração em ticks: Rise/Fall */}
+        {mode === "rise_fall" && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="tickDuration">Duração em ticks</Label>
+              <span className="text-sm font-medium tabular-nums">{cfg.tickDuration} tick(s)</span>
+            </div>
+            <Slider
+              id="tickDuration"
+              min={1}
+              max={10}
+              step={1}
+              value={[cfg.tickDuration]}
+              onValueChange={(v) => set({ tickDuration: v[0] ?? 5 })}
+              disabled={disabled}
+            />
+            <p className="text-xs text-muted-foreground">
+              Disponível em todos os índices de volatilidade (1–10 ticks). Durações curtas reagem mais rápido —
+              e também erram mais rápido.
+            </p>
+          </div>
+        )}
+
+        {/* Multiplicador */}
+        {mode === "multiplier" && (
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="multiplier">Multiplicador</Label>
+                <span className="text-sm font-medium tabular-nums">×{cfg.multiplier}</span>
+              </div>
+              <Slider
+                id="multiplier"
+                min={0}
+                max={MULTIPLIERS.length - 1}
+                step={1}
+                value={[Math.max(0, MULTIPLIERS.indexOf(cfg.multiplier))]}
+                onValueChange={(v) => set({ multiplier: MULTIPLIERS[v[0] ?? 0] ?? 100 })}
+                disabled={disabled}
+              />
+              <div className="flex justify-between text-xs text-muted-foreground">
+                {MULTIPLIERS.map((m) => (
+                  <span key={m}>×{m}</span>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="multTakeProfit">Take Profit (USD)</Label>
+                <input
+                  id="multTakeProfit"
+                  type="number"
+                  min={0.01}
+                  step={0.05}
+                  value={cfg.multTakeProfit}
+                  onChange={(e) => set({ multTakeProfit: Number(e.target.value) || 0.2 })}
+                  disabled={disabled}
+                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                />
+                <p className="text-xs text-muted-foreground">Vende quando o lucro atingir este valor.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="multStopLoss">Stop Loss (USD)</Label>
+                <input
+                  id="multStopLoss"
+                  type="number"
+                  min={0.01}
+                  step={0.05}
+                  value={cfg.multStopLoss}
+                  onChange={(e) => set({ multStopLoss: Number(e.target.value) || 0.5 })}
+                  disabled={disabled}
+                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                />
+                <p className="text-xs text-muted-foreground">Vende quando a perda atingir este valor.</p>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="cancellation">Cancelamento (opcional)</Label>
+              <select
+                id="cancellation"
+                value={cfg.cancellation ?? ""}
+                onChange={(e) => set({ cancellation: (e.target.value || null) as ContractConfig["cancellation"] })}
+                disabled={disabled}
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              >
+                {CANCELLATION_OPTIONS.map((o) => (
+                  <option key={o.value ?? "none"} value={o.value ?? ""}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground">
+                Permite cancelar o contrato sem perda (só dentro do prazo). A Deriv cobra uma taxa por isso.
+              </p>
+            </div>
+            <div className="flex items-center justify-between">
+              <div>
+                <Label htmlFor="earlySell">Venda antecipada automática</Label>
+                <p className="text-xs text-muted-foreground">Vende ao atingir o Take Profit ou o Stop Loss.</p>
+              </div>
+              <Switch id="earlySell" checked={cfg.earlySell} onCheckedChange={(v) => set({ earlySell: v })} disabled={disabled} />
+            </div>
+          </div>
+        )}
+
+        {/* Acumulador */}
+        {mode === "accumulator" && (
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="growthRate">Taxa de crescimento</Label>
+                <span className="text-sm font-medium tabular-nums">{(cfg.growthRate * 100).toFixed(0)}% por tick</span>
+              </div>
+              <Slider
+                id="growthRate"
+                min={0}
+                max={GROWTH_RATES.length - 1}
+                step={1}
+                value={[Math.max(0, GROWTH_RATES.indexOf(cfg.growthRate))]}
+                onValueChange={(v) => set({ growthRate: GROWTH_RATES[v[0] ?? 2] ?? 0.03 })}
+                disabled={disabled}
+              />
+              <div className="flex justify-between text-xs text-muted-foreground">
+                {GROWTH_RATES.map((g) => (
+                  <span key={g}>{(g * 100).toFixed(0)}%</span>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Quanto maior a taxa, mais estreita é a faixa — e mais fácil é romper e perder o stake.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="accuTakeProfit">Take Profit (USD)</Label>
+              <input
+                id="accuTakeProfit"
+                type="number"
+                min={0.01}
+                step={0.1}
+                value={cfg.accuTakeProfit}
+                onChange={(e) => set({ accuTakeProfit: Number(e.target.value) || 1 })}
+                disabled={disabled}
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              />
+              <p className="text-xs text-muted-foreground">
+                O bot vende quando o lucro acumulado atingir este valor. Se a faixa romper antes, perde-se o
+                stake — por isso o bot só entra com a faixa estreita e a volatilidade a acalmar.
+              </p>
+            </div>
+            <div className="flex items-center justify-between">
+              <div>
+                <Label htmlFor="accuEarlySell">Venda antecipada automática</Label>
+                <p className="text-xs text-muted-foreground">Vende ao atingir o Take Profit.</p>
+              </div>
+              <Switch id="accuEarlySell" checked={cfg.earlySell} onCheckedChange={(v) => set({ earlySell: v })} disabled={disabled} />
+            </div>
+          </div>
+        )}
+
+        {mode === "digit" && (
+          <p className="text-xs text-muted-foreground">
+            Dígito Par/Ímpar: sempre 1 tick. A estratégia “Frequência de Dígitos” segue o lado dominante nos
+            últimos dígitos.
+          </p>
+        )}
+
+        <p className="text-xs text-muted-foreground border-t pt-3">
+          Estratégia ativa: <span className="font-medium text-foreground">{strategy}</span>. Nenhuma
+          estratégia garante lucro — os resultados passados não preveem os futuros.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}

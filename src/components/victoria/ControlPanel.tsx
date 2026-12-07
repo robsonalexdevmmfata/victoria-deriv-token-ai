@@ -67,6 +67,33 @@ export function ControlPanel({ bot }: { bot: VictoriaBot }) {
           </span>
         </div>
 
+        <div className="flex items-center justify-between rounded-lg bg-background/50 px-3 py-2 text-xs">
+          <span className="text-muted-foreground">Lucro do dia</span>
+          <span
+            className={
+              bot.stats.dailyPnl > 0
+                ? "font-semibold text-success"
+                : bot.stats.dailyPnl < 0
+                  ? "font-semibold text-destructive"
+                  : "font-semibold text-muted-foreground"
+            }
+          >
+            {bot.stats.dailyPnl >= 0 ? "+" : ""}
+            {bot.stats.dailyPnl.toFixed(2)} USD
+            {bot.risk.dailyProfitGoal != null && ` / meta ${bot.risk.dailyProfitGoal.toFixed(2)}`}
+            {bot.risk.dailyLossLimit != null && ` · limite −${bot.risk.dailyLossLimit.toFixed(2)}`}
+          </span>
+        </div>
+
+        {bot.risk.scheduleEnabled && (
+          <div className="flex items-center justify-between rounded-lg bg-background/50 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">Horário de operação</span>
+            <span className={bot.inSchedule ? "font-semibold text-success" : "font-semibold text-warning"}>
+              {bot.risk.scheduleStart}–{bot.risk.scheduleEnd} {bot.inSchedule ? "· dentro" : "· fora"}
+            </span>
+          </div>
+        )}
+
         {blocked && !bot.running && (
           <ul className="space-y-1 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-warning">
             {bot.startErrors.map((e) => (

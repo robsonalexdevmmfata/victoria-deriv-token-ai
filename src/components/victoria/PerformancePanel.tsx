@@ -20,9 +20,14 @@ export function KpiGrid({ bot }: { bot: VictoriaBot }) {
       value: `${stats.pnl >= 0 ? "+" : ""}${stats.pnl.toFixed(2)} USD`,
       tone: stats.pnl > 0 ? "text-success" : stats.pnl < 0 ? "text-destructive" : "",
     },
+    {
+      label: "Lucro do dia",
+      value: `${stats.dailyPnl >= 0 ? "+" : ""}${stats.dailyPnl.toFixed(2)} USD`,
+      tone: stats.dailyPnl > 0 ? "text-success" : stats.dailyPnl < 0 ? "text-destructive" : "",
+    },
   ];
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
       {items.map((k) => (
         <div key={k.label} className="rounded-xl border bg-card/80 p-4">
           <div className="text-[11px] uppercase tracking-wider text-muted-foreground">{k.label}</div>
@@ -57,6 +62,7 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                 <TableHead className="text-right">Entrada</TableHead>
                 <TableHead className="text-right">Saída</TableHead>
                 <TableHead className="text-right">Investido</TableHead>
+                <TableHead className="text-right">Payout máx.</TableHead>
                 <TableHead className="text-right">L/P</TableHead>
                 <TableHead>Resultado</TableHead>
               </TableRow>
@@ -64,7 +70,7 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
             <TableBody>
               {bot.trades.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={9} className="py-10 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={10} className="py-10 text-center text-sm text-muted-foreground">
                     Ainda sem operações. Ligue a conta e inicie o bot.
                   </TableCell>
                 </TableRow>
@@ -78,6 +84,7 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                     <TableCell className="text-right">{fmt(t.entry, pip)}</TableCell>
                     <TableCell className="text-right">{fmt(t.exit, pip)}</TableCell>
                     <TableCell className="text-right">{t.stake.toFixed(2)}</TableCell>
+                    <TableCell className="text-right">{t.maxPayout == null ? "—" : t.maxPayout.toFixed(2)}</TableCell>
                     <TableCell
                       className={cn(
                         "text-right font-semibold",
@@ -97,6 +104,9 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                       >
                         {t.status === "OPEN" ? "ABERTA" : t.status}
                       </Badge>
+                      {t.soldEarly && (
+                        <span className="ml-1 text-[10px] text-muted-foreground">venda antecipada</span>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))
