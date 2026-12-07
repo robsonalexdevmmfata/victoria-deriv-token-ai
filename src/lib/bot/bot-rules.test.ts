@@ -280,3 +280,52 @@ describe("digits", () => {
     expect(digitFrequency([1, 1, 2, 3])[1]).toBe(50);
   });
 });
+
+describe("multiplier cycle: $1 → TP → venda antecipada → reentrada → meta diária", () => {
+  it("repeats $1 orders until the daily profit goal and then stops", () => {
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.2, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 1, dailyLossLimit: 10, scheduleEnabled: false };
+    let dailyPnl = 0;
+    let lastStake: number | null = null;
+    let lastWasLoss = false;
+    let trades = 0;
+    // Simula o ciclo do hook: cada ordem de $1 fecha com +$0.20 de lucro.
+    while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
+      const stake = nextStake(r, lastStake, lastWasLoss);
+      expect(stake).toBe(1); // sempre $1 após lucro (Martingale só sobe após perda)
+      const params = buildProposalParams({
+        mode: "multiplier",
+        direction: "CALL",
+        stake,
+        currency: "USD",
+        symbol: "R_100",
+        contract: cfg,
+      });
+      expect(params.contract_type).toBe("MULTUP");
+      // Lucro atinge o TP → venda antecipada (o bot vende sem esperar o vencimento).
+      expect(shouldEarlySell(0.2, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.2) * 100) / 100;
+      lastStake = stake;
+      lastWasLoss = false;
+      trades++;
+    }
+    expect(trades).toBe(5); // 5 × $0.20 = $1.00 = meta diária
+    expect(dailyPnl).toBe(1);
+    expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
+  });
+
+  it("respects the trading-hours window; with the switch off it runs 24h", () => {
+    // O portão do maybeTrade: scheduleEnabled=false → nunca bloqueia (24h).
+    const gateBlocks = (enabled: boolean, start: string, end: string, now: Date) =>
+      enabled && !withinSchedule(start, end, now);
+    // Janela 09:00–17:00: 10h dentro, 18h fora.
+    expect(gateBlocks(true, "09:00", "17:00", new Date(2026, 0, 1, 10, 0))).toBe(false);
+    expect(gateBlocks(true, "09:00", "17:00", new Date(2026, 0, 1, 18, 0))).toBe(true);
+    // Interruptor desligado: opera 24h, inclusive de madrugada.
+    expect(gateBlocks(false, "09:00", "17:00", new Date(2026, 0, 1, 3, 0))).toBe(false);
+    expect(gateBlocks(false, "09:00", "17:00", new Date(2026, 0, 1, 23, 30))).toBe(false);
+    // Janela noturna (22:00–02:00) também funciona quando ligada.
+    expect(gateBlocks(true, "22:00", "02:00", new Date(2026, 0, 1, 23, 30))).toBe(false);
+    expect(gateBlocks(true, "22:00", "02:00", new Date(2026, 0, 1, 12, 0))).toBe(true);
+  });
+});
