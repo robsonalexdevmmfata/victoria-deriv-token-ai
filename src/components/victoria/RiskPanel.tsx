@@ -119,7 +119,9 @@ export function RiskPanel(props: {
         <div className="flex items-center justify-between">
           <div>
             <Label htmlFor="maxLosses">Pausa após perdas seguidas</Label>
-            <p className="text-xs text-muted-foreground">Disjuntor: para o bot após N perdas seguidas.</p>
+            <p className="text-xs text-muted-foreground">
+              O bot faz uma pausa e retoma sozinho. A perda máxima do dia continua a ser a trava final.
+            </p>
           </div>
           <input
             id="maxLosses"
@@ -128,6 +130,23 @@ export function RiskPanel(props: {
             max={10}
             value={risk.maxConsecutiveLosses}
             onChange={(e) => set({ maxConsecutiveLosses: Number(e.target.value) || 3 })}
+            disabled={running}
+            className="h-9 w-20 rounded-md border bg-background px-3 text-sm text-center"
+          />
+        </div>
+
+        <div className="flex items-center justify-between">
+          <div>
+            <Label htmlFor="lossCooldown">Duração da pausa (minutos)</Label>
+            <p className="text-xs text-muted-foreground">Tempo de pausa após as perdas seguidas.</p>
+          </div>
+          <input
+            id="lossCooldown"
+            type="number"
+            min={1}
+            max={60}
+            value={risk.lossCooldownMinutes ?? 10}
+            onChange={(e) => set({ lossCooldownMinutes: Number(e.target.value) || 10 })}
             disabled={running}
             className="h-9 w-20 rounded-md border bg-background px-3 text-sm text-center"
           />
@@ -144,19 +163,25 @@ export function RiskPanel(props: {
         </div>
 
         {risk.martingaleEnabled && (
-          <div className="space-y-1.5">
-            <Label htmlFor="martingaleMult">Multiplicador Martingale</Label>
-            <input
-              id="martingaleMult"
-              type="number"
-              min={1.1}
-              max={5}
-              step={0.1}
-              value={risk.martingaleMultiplier}
-              onChange={(e) => set({ martingaleMultiplier: Number(e.target.value) || 2 })}
-              disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-            />
+          <div className="space-y-3 rounded-xl border border-warning/50 bg-warning/10 p-3">
+            <p className="text-xs font-semibold text-warning">
+              ⚠️ Martingale ligado: a entrada cresce após cada perda. É a forma mais rápida de perder a conta —
+              mantenha o teto baixo e a perda máxima do dia apertada.
+            </p>
+            <div className="space-y-1.5">
+              <Label htmlFor="martingaleMult">Multiplicador Martingale</Label>
+              <input
+                id="martingaleMult"
+                type="number"
+                min={1.1}
+                max={5}
+                step={0.1}
+                value={risk.martingaleMultiplier}
+                onChange={(e) => set({ martingaleMultiplier: Number(e.target.value) || 2 })}
+                disabled={running}
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              />
+            </div>
           </div>
         )}
 

@@ -49,7 +49,7 @@ export function ContractPanel(props: {
               disabled={disabled}
               onClick={() => onModeChange(m.id)}
               className={cn(
-                "rounded-lg border p-3 text-left transition-colors",
+                "rounded-lg border p-3 text-left transition-colors active:scale-[0.98]",
                 mode === m.id
                   ? "border-primary bg-primary/10"
                   : "border-border hover:border-primary/50",
@@ -85,6 +85,20 @@ export function ContractPanel(props: {
           </div>
         )}
 
+        {/* Duração em ticks desativada: Acumulador e Multiplicador não têm vencimento. */}
+        {(mode === "multiplier" || mode === "accumulator") && (
+          <div className="space-y-2 opacity-60">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="tickDurationDisabled">Duração em ticks</Label>
+              <span className="text-sm font-medium tabular-nums">Sem vencimento</span>
+            </div>
+            <Slider id="tickDurationDisabled" min={1} max={10} step={1} value={[cfg.tickDuration]} disabled />
+            <p className="text-xs text-muted-foreground">
+              Desativado neste modo — o contrato não tem vencimento e a duração em ticks é ignorada.
+            </p>
+          </div>
+        )}
+
         {/* Multiplicador */}
         {mode === "multiplier" && (
           <div className="space-y-4">
@@ -114,14 +128,16 @@ export function ContractPanel(props: {
                 <input
                   id="multTakeProfit"
                   type="number"
-                  min={0.01}
-                  step={0.05}
+                  min={0.001}
+                  step={0.001}
                   value={cfg.multTakeProfit}
-                  onChange={(e) => set({ multTakeProfit: Number(e.target.value) || 0.2 })}
+                  onChange={(e) => set({ multTakeProfit: Number(e.target.value) || 0.003 })}
                   disabled={disabled}
                   className="h-9 w-full rounded-md border bg-background px-3 text-sm"
                 />
-                <p className="text-xs text-muted-foreground">Vende quando o lucro atingir este valor.</p>
+                <p className="text-xs text-muted-foreground">
+                  Vende quando o lucro atingir este valor. Padrão 0,003 (0,3 centavos).
+                </p>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="multStopLoss">Stop Loss (USD)</Label>
@@ -163,6 +179,55 @@ export function ContractPanel(props: {
                 <p className="text-xs text-muted-foreground">Vende ao atingir o Take Profit ou o Stop Loss.</p>
               </div>
               <Switch id="earlySell" checked={cfg.earlySell} onCheckedChange={(v) => set({ earlySell: v })} disabled={disabled} />
+            </div>
+            <div className="rounded-md border p-3 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <Label htmlFor="multTrailingEnabled">Trailing stop (proteger o lucro)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Quando o lucro cresce, o piso de saída sobe junto; se o lucro recuar do pico, vende.
+                  </p>
+                </div>
+                <Switch
+                  id="multTrailingEnabled"
+                  checked={cfg.multTrailingEnabled}
+                  onCheckedChange={(v) => set({ multTrailingEnabled: v })}
+                  disabled={disabled}
+                />
+              </div>
+              {cfg.multTrailingEnabled && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="multTrailingTrigger">Ativar a partir de (USD)</Label>
+                    <input
+                      id="multTrailingTrigger"
+                      type="number"
+                      min={0.001}
+                      step={0.001}
+                      value={cfg.multTrailingTrigger}
+                      onChange={(e) => set({ multTrailingTrigger: Number(e.target.value) || 0.003 })}
+                      disabled={disabled}
+                      className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="multTrailingGiveback">Devolver até (USD)</Label>
+                    <input
+                      id="multTrailingGiveback"
+                      type="number"
+                      min={0.001}
+                      step={0.001}
+                      value={cfg.multTrailingGiveback}
+                      onChange={(e) => set({ multTrailingGiveback: Number(e.target.value) || 0.001 })}
+                      disabled={disabled}
+                      className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                No negativo o bot aguarda a recuperação; o Stop Loss de 0,50 protege o capital.
+              </p>
             </div>
           </div>
         )}
@@ -228,8 +293,11 @@ export function ContractPanel(props: {
         )}
 
         <p className="text-xs text-muted-foreground border-t pt-3">
-          Estratégia ativa: <span className="font-medium text-foreground">{strategy}</span>. Nenhuma
-          estratégia garante lucro — os resultados passados não preveem os futuros.
+          Estratégia ativa:{" "}
+          <span className="font-medium text-foreground">
+            {strategy === "ai" ? "IA (Groq) — decide as entradas" : strategy}
+          </span>
+          . Nenhuma estratégia garante lucro — os resultados passados não preveem os futuros.
         </p>
       </CardContent>
     </Card>

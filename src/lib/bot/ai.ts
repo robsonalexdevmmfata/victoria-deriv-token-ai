@@ -39,6 +39,22 @@ export function canAskAi(lastRejectedAt: number | null, now: number, cooldownMs 
   return lastRejectedAt == null || now - lastRejectedAt >= cooldownMs;
 }
 
+/**
+ * Entrada decidida pela IA (modo Multiplicador): a IA é quem escolhe a
+ * direção. Devolve "MULTUP"/"MULTDOWN" só quando a IA decidiu uma direção
+ * com confiança igual ou superior ao mínimo do modo; caso contrário null
+ * (sem entrada). Não há sinal por ticks neste caminho.
+ */
+export function aiDecisionAllows(
+  verdict: AiVerdict | null,
+  minConfidence: number,
+): "MULTUP" | "MULTDOWN" | null {
+  if (!verdict || verdict.failed) return null;
+  if (verdict.decision !== "MULTUP" && verdict.decision !== "MULTDOWN") return null;
+  if (verdict.confidence < minConfidence) return null;
+  return verdict.decision;
+}
+
 export interface MarketSummary {
   quotes: number[];
   ups: number;

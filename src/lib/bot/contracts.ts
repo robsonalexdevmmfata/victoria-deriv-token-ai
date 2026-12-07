@@ -80,7 +80,7 @@ export interface ContractConfig {
   accuTakeProfit: number;
   /** Multiplicador (100–1000). */
   multiplier: number;
-  /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.20). */
+  /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.003). */
   multTakeProfit: number;
   /** Perda em USD que vende o Multiplicador antecipado. */
   multStopLoss: number;
@@ -88,18 +88,39 @@ export interface ContractConfig {
   cancellation: string | null;
   /** Vender cedo (bot) quando atingir o take profit ou o stop loss. */
   earlySell: boolean;
+  /** Trailing stop do Smart Profit Guardian (Multiplicador). */
+  multTrailingEnabled: boolean;
+  /** Lucro a partir do qual o piso de saída começa a subir. */
+  multTrailingTrigger: number;
+  /** Recuo máximo admitido a partir do pico antes de fechar. */
+  multTrailingGiveback: number;
 }
 
+/**
+ * Configuração padrão = configuração atual do utilizador (preservada):
+ * MULT x500, TP 0,003, SL 0,50, venda antecipada automática.
+ */
 export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
   tickDuration: 5,
   growthRate: 0.03,
   accuTakeProfit: 1,
-  multiplier: 100,
-  multTakeProfit: 0.2,
+  multiplier: 500,
+  multTakeProfit: 0.003,
   multStopLoss: 0.5,
   cancellation: null,
   earlySell: true,
+  multTrailingEnabled: true,
+  multTrailingTrigger: 0.003,
+  multTrailingGiveback: 0.001,
 };
+
+/**
+ * Take profit mínimo enviado no `limit_order` nativo da Deriv. Valores
+ * abaixo disto (ex.: 0,003) podem não ser aceites pela API — nesses casos o
+ * fecho é feito pela venda antecipada do próprio bot, que é o mecanismo
+ * principal para o alvo; o `limit_order` fica só com o stop loss.
+ */
+export const MIN_LIMIT_TAKE_PROFIT = 0.01;
 
 /** Direção do sinal (CALL/PUT) → tipo de contrato do modo selecionado. */
 export function mapSignalToContract(direction: "CALL" | "PUT", mode: ContractMode): ContractType {
@@ -139,13 +160,18 @@ export function buildProposalParams(args: {
       };
     case "multiplier": {
       const type = args.direction === "CALL" ? "MULTUP" : "MULTDOWN";
+      // Take profit muito pequeno (ex.: 0,003) pode não ser aceite no
+      // limit_order nativo — nesse caso só vai o stop loss, e o fecho pelo
+      // alvo é feito pela venda antecipada do bot (mecanismo principal).
+      const takeProfit =
+        args.contract.multTakeProfit >= MIN_LIMIT_TAKE_PROFIT ? args.contract.multTakeProfit : undefined;
       return {
         ...base,
         contract_type: type,
         duration_unit: "s",
         multiplier: args.contract.multiplier,
         limit_order: {
-          take_profit: args.contract.multTakeProfit,
+          ...(takeProfit !== undefined ? { take_profit: takeProfit } : {}),
           stop_loss: args.contract.multStopLoss,
         },
         ...(args.contract.cancellation ? { cancellation: args.contract.cancellation } : {}),

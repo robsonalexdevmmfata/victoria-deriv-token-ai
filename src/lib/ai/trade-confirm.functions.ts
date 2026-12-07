@@ -101,3 +101,99 @@ export const confirmTrade = createServerFn({ method: "POST" })
       return { decision: "SKIP", confidence: 0, reason, failed: true };
     }
   });
+
+/**
+ * decideTrade — a IA DECIDE a entrada no Multiplicador (não há sinal por
+ * ticks neste modo). Recebe o contexto completo do mercado (ação recente
+ * do preço, regime, volatilidade, PnL do dia, hora) e devolve MULTUP,
+ * MULTDOWN ou SKIP, com confiança. É chamada no máximo 1x a cada 15s
+ * (throttle no cliente) para respeitar os limites da Groq.
+ */
+const decideInputSchema = z.object({
+  symbol: z.string().max(40),
+  mode: z.literal("multiplier"),
+  market: z.object({
+    quotes: z.array(z.number()).max(100),
+    ups: z.number(),
+    downs: z.number(),
+    lastDigits: z.array(z.number()).max(40),
+    evenShare: z.number(),
+    avgAbsMove: z.number(),
+  }),
+  /** Pontuação do motor (0–99) e classificação — a evidência principal. */
+  score: z.number(),
+  classification: z.string().max(40),
+  direction: z.enum(["up", "down"]).nullable(),
+  breakdown: z
+    .array(z.object({ label: z.string().max(40), points: z.number(), max: z.number(), detail: z.string().max(200) }))
+    .max(10),
+  indicators: z.object({
+    ema9: z.number(),
+    ema21: z.number(),
+    rsi14: z.number(),
+    atr14: z.number(),
+    bollingerZ: z.number(),
+    bollingerPosition: z.number(),
+    momentum5: z.number(),
+    momentum10: z.number(),
+  }),
+  regime: z.enum(["trend_up", "trend_down", "sideways"]),
+  trendStrength: z.number(),
+  volatility: z.enum(["normal", "high", "dead"]),
+  volatilityRatio: z.number(),
+  dayPnl: z.number(),
+  hour: z.string().max(5),
+  recentResults: z
+    .array(z.object({ type: z.string().max(20), result: z.enum(["WIN", "LOSS"]), pnl: z.number() }))
+    .max(20),
+  consecutiveLosses: z.number(),
+});
+
+export type DecideTradeInput = z.infer<typeof decideInputSchema>;
+
+const SYSTEM_DECIDE = `És a Victoria IA, fazes a SEGUNDA validação das entradas no Multiplicador da Deriv (índices sintéticos de volatilidade).
+Recebes a pontuação estruturada do motor (Bollinger, EMA 9/21, RSI 14, ATR, momentum, tendência, volatilidade) e os ticks recentes. NÃO inventes indicadores nem sinais — trabalha só com os dados recebidos.
+- MULTUP: a pontuação e os dados confirmam claramente a subida (pontuação alta, direção "up", rompimento verdadeiro ou reversão com confirmação).
+- MULTDOWN: a pontuação e os dados confirmam claramente a descida.
+- SKIP: pontuação baixa, classificação lateral/rompimento falso/volatilidade excessiva/indicadores conflitantes, direção nula, ou qualquer dúvida. Na dúvida, SKIP. É melhor perder uma entrada do que perder dinheiro.
+- Considera: a pontuação (só entra com pontuação alta), a classificação, o detalhe de cada componente, o regime, a volatilidade (volatilityRatio: >2.5 é anormal, <0.25 é mercado parado), o PnL do dia (se já está negativo, sê mais exigente) e os resultados recentes.
+- O contrato Multiplicador não tem vencimento: fecha no take profit de +0,003, no stop loss de -0,50 ou por venda antecipada. Com multiplicador x500, um tick favorável já dá cerca de 0,01 de lucro — o alvo fecha-se depressa. As perdas podem chegar rápido ao stop loss — com volatilidade extrema, SKIP.
+- confidence: 0–100, a tua certeza honesta. reason: uma frase curta em português de Portugal.`;
+
+export const decideTrade = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => decideInputSchema.parse(d))
+  .handler(async ({ data }): Promise<AiVerdict> => {
+    const apiKey = process.env["GROQ_API_KEY"];
+    if (!apiKey) return { decision: "SKIP", confidence: 0, reason: "Chave da Groq não configurada", failed: true };
+
+    const { createGroq } = await import("@ai-sdk/groq");
+    const { generateText, Output } = await import("ai");
+    const groq = createGroq({ apiKey });
+
+    try {
+      const result = await generateText({
+        model: groq("openai/gpt-oss-120b"),
+        system: SYSTEM_DECIDE,
+        prompt: JSON.stringify(data),
+        output: Output.object({ schema: verdictSchema }),
+        providerOptions: { groq: { reasoningEffort: "low", structuredOutputs: true, strictJsonSchema: true } },
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(8_000),
+      });
+      const v = result.output;
+      return {
+        decision: v.decision,
+        confidence: Math.max(0, Math.min(100, Math.round(v.confidence))),
+        reason: v.reason.slice(0, 240),
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("Groq decideTrade failed:", msg);
+      const reason = /429|rate limit/i.test(msg)
+        ? "Limite de pedidos da Groq atingido — a aguardar"
+        : /timeout|abort/i.test(msg)
+          ? "A IA demorou demasiado — entrada ignorada"
+          : "IA indisponível — entrada ignorada";
+      return { decision: "SKIP", confidence: 0, reason, failed: true };
+    }
+  });

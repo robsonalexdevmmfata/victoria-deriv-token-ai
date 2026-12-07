@@ -4,18 +4,45 @@ import {
   buildProposalParams,
   clampTickDuration,
   DEFAULT_CONTRACT_CONFIG,
+  MIN_LIMIT_TAKE_PROFIT,
   shouldEarlySell,
 } from "./contracts";
 import { digitFrequency, lastDigit } from "./digits";
+import { analyzeMarket, regimeGate, volatilityGate } from "./filters";
 import {
+  DEFAULT_GUARDIAN_CONFIG,
+  guardianDecision,
+  guardianFloor,
+} from "./guardian";
+import { loadJournal, summarizeJournal, type JournalEntry } from "./journal";
+import {
+  clampConfidenceForMode,
+  DEFAULT_OPERATION_MODE,
+  OPERATION_MODES,
+} from "./modes";
+import {
+  canOpenNewTrade,
   dailyStopReason,
+  DEFAULT_RISK,
+  isPaused,
   nextStake,
+  pauseUntilMs,
+  shouldPauseAfterLosses,
   stopReason,
   validateStart,
   withinSchedule,
   type RiskConfig,
 } from "./risk";
-import { accumulator, analyze, bollinger, momentum, passesFilter } from "./strategies";
+import { aiDecisionAllows } from "./ai";
+import { scoreMarket } from "./scoring";
+import {
+  accumulator,
+  analyze,
+  bollinger,
+  momentum,
+  passesFilter,
+  STRATEGIES_BY_MODE,
+} from "./strategies";
 
 const risk: RiskConfig = {
   stake: 1,
@@ -92,8 +119,8 @@ describe("auto stop", () => {
   it("stops at stop loss", () => {
     expect(stopReason(risk, { totalPnl: -10, consecutiveLosses: 0 }, 1)).toBe("stop_loss");
   });
-  it("trips the circuit breaker on max consecutive losses", () => {
-    expect(stopReason(risk, { totalPnl: -3, consecutiveLosses: 3 }, 1)).toBe("consecutive_losses");
+  it("does not stop the session on consecutive losses (it pauses with a cooldown instead)", () => {
+    expect(stopReason(risk, { totalPnl: -3, consecutiveLosses: 3 }, 1)).toBe(null);
   });
   it("refuses a stake that could exceed the stop loss", () => {
     expect(stopReason(risk, { totalPnl: -8, consecutiveLosses: 1 }, 4)).toBe("stake_exceeds_stop_loss");
@@ -158,15 +185,36 @@ describe("contract proposals", () => {
   });
   it("multiplier maps direction to MULTUP/MULTDOWN with limits", () => {
     const up = buildProposalParams({ ...base, mode: "multiplier", direction: "CALL" });
+    // TP padrão 0,003 < MIN_LIMIT_TAKE_PROFIT (0,01): o limit_order nativo
+    // fica só com o stop loss; o fecho por +0,003 é feito pela venda
+    // antecipada do próprio bot (mecanismo principal para este alvo).
     expect(up).toMatchObject({
       contract_type: "MULTUP",
-      multiplier: 100,
+      multiplier: 500,
       duration_unit: "s",
-      limit_order: { take_profit: 0.2, stop_loss: 0.5 },
+      limit_order: { stop_loss: 0.5 },
     });
+    expect(up.limit_order).not.toHaveProperty("take_profit");
     expect(up).not.toHaveProperty("duration");
     const down = buildProposalParams({ ...base, mode: "multiplier", direction: "PUT" });
     expect(down.contract_type).toBe("MULTDOWN");
+  });
+  it("multiplier sends take_profit in limit_order only when >= 0,01", () => {
+    expect(MIN_LIMIT_TAKE_PROFIT).toBe(0.01);
+    const p = buildProposalParams({
+      ...base,
+      mode: "multiplier",
+      direction: "CALL",
+      contract: { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.05 },
+    });
+    expect(p.limit_order).toMatchObject({ take_profit: 0.05, stop_loss: 0.5 });
+    const small = buildProposalParams({
+      ...base,
+      mode: "multiplier",
+      direction: "CALL",
+      contract: { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003 },
+    });
+    expect(small.limit_order).not.toHaveProperty("take_profit");
   });
   it("multiplier includes the cancellation window when set", () => {
     const p = buildProposalParams({
@@ -180,17 +228,23 @@ describe("contract proposals", () => {
 });
 
 describe("early sell (multiplier / accumulator)", () => {
-  it("sells when profit reaches the take profit", () => {
-    expect(shouldEarlySell(0.25, 0.2, 0.5, true)).toBe(true);
+  it("sells when profit reaches the take profit of 0,003", () => {
+    expect(shouldEarlySell(0.003, 0.003, 0.5, true)).toBe(true);
+    expect(shouldEarlySell(0.01, 0.003, 0.5, true)).toBe(true); // 1 tick favorável a x500 ≈ +0,01
+  });
+  it("holds just below the 0,003 target", () => {
+    expect(shouldEarlySell(0.001, 0.003, 0.5, true)).toBe(false);
+    expect(shouldEarlySell(0.0029, 0.003, 0.5, true)).toBe(false);
   });
   it("sells when loss reaches the stop loss", () => {
-    expect(shouldEarlySell(-0.6, 0.2, 0.5, true)).toBe(true);
+    expect(shouldEarlySell(-0.5, 0.003, 0.5, true)).toBe(true);
+    expect(shouldEarlySell(-0.6, 0.003, 0.5, true)).toBe(true);
   });
-  it("holds below both targets", () => {
-    expect(shouldEarlySell(0.1, 0.2, 0.5, true)).toBe(false);
+  it("holds a small negative position (waits for recovery)", () => {
+    expect(shouldEarlySell(-0.1, 0.003, 0.5, true)).toBe(false);
   });
   it("never sells when early sell is disabled", () => {
-    expect(shouldEarlySell(0.25, 0.2, 0.5, false)).toBe(false);
+    expect(shouldEarlySell(0.25, 0.003, 0.5, false)).toBe(false);
   });
   it("never sells without targets", () => {
     expect(shouldEarlySell(0.25, null, null, true)).toBe(false);
@@ -237,7 +291,7 @@ describe("analysis window 1–10 ticks", () => {
     quote: 100 + Math.sin(i / 3) * 0.5,
     pipSize: 2,
   }));
-  const strategies = ["bollinger", "momentum", "even_odd", "accumulator"] as const;
+  const strategies = ["bollinger", "momentum", "even_odd", "accumulator", "ai"] as const;
 
   it("never produces NaN or out-of-range confidence with window=1", () => {
     for (const s of strategies) {
@@ -245,8 +299,6 @@ describe("analysis window 1–10 ticks", () => {
       expect(Number.isNaN(sig.confidence)).toBe(false);
       expect(sig.confidence).toBeGreaterThanOrEqual(0);
       expect(sig.confidence).toBeLessThanOrEqual(99);
-      // Janela de 1 tick não tem amostras suficientes: sem entrada, sem erro.
-      expect(sig.contractType).toBeNull();
     }
   });
 
@@ -269,6 +321,18 @@ describe("analysis window 1–10 ticks", () => {
       expect(sig.contractType).toBeNull();
     }
   });
+
+  it("accumulator enters through analyze() with its fixed 30-tick lookback", () => {
+    const quotes = [
+      ...Array.from({ length: 15 }, (_, i) => (i % 2 === 0 ? 100 : 100.02)),
+      ...Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 100 : 100.005)),
+    ];
+    const pts = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    // Antes da correção, analyze() cortava para a janela 1–10 e o Acumulador
+    // nunca entrava, porque precisa de 20+ pontos.
+    expect(analyze("accumulator", pts, 5).contractType).toBe("ACCU");
+    expect(analyze("accumulator", pts, 1).contractType).toBe("ACCU");
+  });
 });
 
 describe("digits", () => {
@@ -281,15 +345,16 @@ describe("digits", () => {
   });
 });
 
-describe("multiplier cycle: $1 → TP → venda antecipada → reentrada → meta diária", () => {
+describe("multiplier cycle: $1 → TP +0,003 → venda antecipada → reentrada → meta diária", () => {
   it("repeats $1 orders until the daily profit goal and then stops", () => {
-    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.2, multStopLoss: 0.5 };
-    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 1, dailyLossLimit: 10, scheduleEnabled: false };
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.009, dailyLossLimit: 10, scheduleEnabled: false };
     let dailyPnl = 0;
     let lastStake: number | null = null;
     let lastWasLoss = false;
     let trades = 0;
-    // Simula o ciclo do hook: cada ordem de $1 fecha com +$0.20 de lucro.
+    // Simula o ciclo do hook: cada ordem de $1 fecha com +$0,003 de lucro.
+    // A precisão é de 4 casas — arredondar para 2 casas apagaria os 0,003.
     while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
       const stake = nextStake(r, lastStake, lastWasLoss);
       expect(stake).toBe(1); // sempre $1 após lucro (Martingale só sobe após perda)
@@ -303,14 +368,14 @@ describe("multiplier cycle: $1 → TP → venda antecipada → reentrada → met
       });
       expect(params.contract_type).toBe("MULTUP");
       // Lucro atinge o TP → venda antecipada (o bot vende sem esperar o vencimento).
-      expect(shouldEarlySell(0.2, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
-      dailyPnl = Math.round((dailyPnl + 0.2) * 100) / 100;
+      expect(shouldEarlySell(0.003, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.003) * 10000) / 10000;
       lastStake = stake;
       lastWasLoss = false;
       trades++;
     }
-    expect(trades).toBe(5); // 5 × $0.20 = $1.00 = meta diária
-    expect(dailyPnl).toBe(1);
+    expect(trades).toBe(3); // 3 × $0,003 = $0,009 = meta diária
+    expect(dailyPnl).toBe(0.009);
     expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
   });
 
@@ -327,5 +392,379 @@ describe("multiplier cycle: $1 → TP → venda antecipada → reentrada → met
     // Janela noturna (22:00–02:00) também funciona quando ligada.
     expect(gateBlocks(true, "22:00", "02:00", new Date(2026, 0, 1, 23, 30))).toBe(false);
     expect(gateBlocks(true, "22:00", "02:00", new Date(2026, 0, 1, 12, 0))).toBe(true);
+  });
+});
+
+describe("operation modes (Sniper / Conservador / Agressivo)", () => {
+  it("defines Sniper 90–95 (default, confiança do utilizador 95%), Conservador 80–85, Agressivo 70–75", () => {
+    expect(OPERATION_MODES.sniper).toMatchObject({ min: 90, max: 95, default: 95 });
+    expect(OPERATION_MODES.conservador).toMatchObject({ min: 80, max: 85, default: 80 });
+    expect(OPERATION_MODES.agressivo).toMatchObject({ min: 70, max: 75, default: 70 });
+    expect(DEFAULT_OPERATION_MODE).toBe("sniper");
+  });
+  it("clamps confidence values into the mode range", () => {
+    expect(clampConfidenceForMode("sniper", 50)).toBe(90);
+    expect(clampConfidenceForMode("sniper", 99)).toBe(95);
+    expect(clampConfidenceForMode("conservador", 80)).toBe(80);
+    expect(clampConfidenceForMode("conservador", 100)).toBe(85);
+    expect(clampConfidenceForMode("agressivo", 74)).toBe(74);
+    expect(clampConfidenceForMode("agressivo", 100)).toBe(75);
+    expect(clampConfidenceForMode("agressivo", NaN)).toBe(70);
+  });
+});
+
+describe("mode isolation: each mode has its own signal logic", () => {
+  it("maps exactly one strategy family per contract mode", () => {
+    expect(STRATEGIES_BY_MODE.multiplier).toEqual(["ai"]);
+    expect(STRATEGIES_BY_MODE.accumulator).toEqual(["accumulator"]);
+    expect(STRATEGIES_BY_MODE.rise_fall).toEqual(["bollinger", "momentum"]);
+    expect(STRATEGIES_BY_MODE.digit).toEqual(["even_odd"]);
+  });
+  it("analyze('ai') never returns a tick signal", () => {
+    const points = Array.from({ length: 100 }, (_, i) => ({ quote: 100 + i * 0.1, pipSize: 2 }));
+    const sig = analyze("ai", points, 10);
+    expect(sig.contractType).toBeNull();
+    expect(sig.reason).toMatch(/IA/);
+  });
+});
+
+describe("multiplier: the AI decides the direction", () => {
+  it("accepts MULTUP/MULTDOWN only at or above the mode minimum", () => {
+    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 92, reason: "" }, 80)).toBe("MULTUP");
+    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 80, reason: "" }, 80)).toBe("MULTDOWN");
+    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 79, reason: "" }, 80)).toBeNull();
+    expect(aiDecisionAllows({ decision: "SKIP", confidence: 99, reason: "" }, 70)).toBeNull();
+    expect(aiDecisionAllows({ decision: "CALL", confidence: 99, reason: "" }, 70)).toBeNull();
+    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 99, reason: "", failed: true }, 70)).toBeNull();
+    expect(aiDecisionAllows(null, 70)).toBeNull();
+  });
+  it("blocks the cycle in Sniper mode when the AI is below 95%", () => {
+    expect(
+      aiDecisionAllows({ decision: "MULTUP", confidence: 94, reason: "" }, OPERATION_MODES.sniper.default),
+    ).toBeNull();
+    expect(
+      aiDecisionAllows({ decision: "MULTUP", confidence: 95, reason: "" }, OPERATION_MODES.sniper.default),
+    ).toBe("MULTUP");
+  });
+  it("repeats AI-decided $1 orders until the daily profit goal (Sniper, 95%)", () => {
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.009, dailyLossLimit: 10, scheduleEnabled: false };
+    const modeMin = OPERATION_MODES.sniper.default; // 95
+    let dailyPnl = 0;
+    let trades = 0;
+    while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
+      const direction = aiDecisionAllows(
+        { decision: "MULTUP", confidence: 96, reason: "Pontuação 91 + momentum de subida" },
+        modeMin,
+      );
+      expect(direction).toBe("MULTUP");
+      const params = buildProposalParams({
+        mode: "multiplier",
+        direction: "CALL",
+        stake: 1,
+        currency: "USD",
+        symbol: "R_100",
+        contract: cfg,
+      });
+      expect(params.contract_type).toBe("MULTUP");
+      expect(shouldEarlySell(0.003, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.003) * 10000) / 10000;
+      trades++;
+    }
+    expect(trades).toBe(3); // 3 × $0,003 = $0,009 = meta diária
+    expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
+  });
+});
+
+describe("market filters (regime + volatility)", () => {
+  const pts = (quotes: number[]) => quotes.map((quote) => ({ quote, pipSize: 2 }));
+
+  it("detects a strong uptrend", () => {
+    const ctx = analyzeMarket(pts(Array.from({ length: 60 }, (_, i) => 100 + i * 0.3)));
+    expect(ctx.enoughData).toBe(true);
+    expect(ctx.regime).toBe("trend_up");
+    expect(ctx.windowsAgree).toBe(true);
+    expect(ctx.agreedDirection).toBe(1);
+  });
+
+  it("detects a sideways market", () => {
+    const ctx = analyzeMarket(
+      pts(Array.from({ length: 60 }, (_, i) => 100 + (i % 4 < 2 ? 0.15 : -0.15))),
+    );
+    expect(ctx.regime).toBe("sideways");
+    expect(ctx.agreedDirection).toBe(0);
+  });
+
+  it("blocks reversal in a strong trend and momentum in a sideways market", () => {
+    const trend = analyzeMarket(pts(Array.from({ length: 60 }, (_, i) => 100 + i * 0.3)));
+    expect(regimeGate("bollinger", trend).ok).toBe(false);
+    expect(regimeGate("momentum", trend).ok).toBe(true);
+    const side = analyzeMarket(
+      pts(Array.from({ length: 60 }, (_, i) => 100 + (i % 4 < 2 ? 0.15 : -0.15))),
+    );
+    expect(regimeGate("momentum", side).ok).toBe(false);
+    expect(regimeGate("bollinger", side).ok).toBe(true);
+  });
+
+  it("blocks entries on abnormal volatility and on a dead market", () => {
+    const calm = Array.from({ length: 170 }, (_, i) => 100 + Math.sin(i / 5) * 0.05);
+    const wild = Array.from({ length: 30 }, (_, i) => 100 + (i % 2 === 0 ? 2 : -2));
+    const ctxHigh = analyzeMarket(pts([...calm, ...wild]));
+    expect(ctxHigh.volatilityState).toBe("high");
+    expect(volatilityGate(ctxHigh).ok).toBe(false);
+    const ctxDead = analyzeMarket(pts(Array.from({ length: 60 }, () => 100)));
+    expect(ctxDead.volatilityState).toBe("dead");
+    expect(volatilityGate(ctxDead).ok).toBe(false);
+  });
+
+  it("needs at least 30 ticks of data", () => {
+    expect(analyzeMarket(pts([100, 101, 102])).enoughData).toBe(false);
+  });
+});
+
+describe("two-window confirmation", () => {
+  it("bollinger needs the long window to confirm the breakout", () => {
+    // Janela curta: breakout para cima; janela longa (30 ticks, volátil): sem desvio claro.
+    const base = Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 100 : 110));
+    const spike = [...Array(9).fill(100), 110];
+    const points = [...base, ...spike].map((quote) => ({ quote, pipSize: 2 }));
+    const sig = analyze("bollinger", points, 10);
+    expect(sig.contractType).toBeNull();
+    expect(sig.reason).toMatch(/janela longa/);
+  });
+
+  it("bollinger enters when both windows agree", () => {
+    const points = [...Array(29).fill(100), 110].map((quote) => ({ quote, pipSize: 2 }));
+    expect(analyze("bollinger", points, 10).contractType).toBe("PUT");
+  });
+
+  it("momentum needs the long window to confirm the trend", () => {
+    // Últimos ticks a subir, mas os 20 anteriores a descer.
+    const down = Array.from({ length: 20 }, (_, i) => 120 - i);
+    const up = [101, 102, 103, 104, 105];
+    const points = [...down, ...up].map((quote) => ({ quote, pipSize: 2 }));
+    const sig = analyze("momentum", points, 10);
+    expect(sig.contractType).toBeNull();
+    expect(sig.reason).toMatch(/Janela longa/);
+  });
+});
+
+describe("pause after consecutive losses (cooldown)", () => {
+  it("pauses at the limit and resumes after the cooldown", () => {
+    expect(shouldPauseAfterLosses(3, 3)).toBe(true);
+    expect(shouldPauseAfterLosses(2, 3)).toBe(false);
+    const until = pauseUntilMs(1_000_000, 10);
+    expect(until).toBe(1_000_000 + 600_000);
+    expect(isPaused(until, 1_000_000 + 599_999)).toBe(true);
+    expect(isPaused(until, 1_000_000 + 600_000)).toBe(false);
+    expect(isPaused(null, 1_000_000)).toBe(false);
+  });
+
+  it("martingale is off by default and the cooldown defaults to 10 minutes", () => {
+    expect(DEFAULT_RISK.martingaleEnabled).toBe(false);
+    expect(DEFAULT_RISK.lossCooldownMinutes).toBe(10);
+  });
+});
+
+describe("scoring engine (Bollinger + EMA 9/21 + RSI 14 + ATR + momentum)", () => {
+  const pts = (quotes: number[]) => quotes.map((quote) => ({ quote, pipSize: 2 }));
+
+  it("needs at least 30 ticks of data", () => {
+    const s = scoreMarket(pts([100, 101, 102]));
+    expect(s.classification).toBe("dados insuficientes");
+    expect(s.direction).toBeNull();
+    expect(s.score).toBe(0);
+  });
+
+  it("scores a clean uptrend with direction up and a bounded score", () => {
+    const s = scoreMarket(pts(Array.from({ length: 60 }, (_, i) => 100 + i * 0.3)));
+    expect(s.direction).toBe("up");
+    expect(s.score).toBeGreaterThan(0);
+    expect(s.score).toBeLessThanOrEqual(99);
+    expect(s.breakdown.length).toBe(6);
+    expect(s.breakdown.reduce((a, b) => a + b.points, 0)).toBe(s.score);
+    expect(s.indicators.ema9).toBeGreaterThan(s.indicators.ema21);
+    expect(s.indicators.rsi14).toBeGreaterThan(50);
+  });
+
+  it("detects a dead market as 'mercado parado'", () => {
+    const s = scoreMarket(pts(Array.from({ length: 60 }, () => 100)));
+    expect(s.classification).toBe("mercado parado");
+    expect(s.direction).toBeNull();
+  });
+
+  it("detects a sideways market as 'lateral' or 'sem direção'", () => {
+    const s = scoreMarket(pts(Array.from({ length: 60 }, (_, i) => 100 + (i % 4 < 2 ? 0.15 : -0.15))));
+    expect(["lateral", "sem direção"]).toContain(s.classification);
+  });
+
+  it("classifies a true breakout with momentum as 'rompimento verdadeiro'", () => {
+    // Subida constante e depois um salto acima da banda superior.
+    const base = Array.from({ length: 40 }, (_, i) => 100 + i * 0.2);
+    const jump = [108.5, 109, 109.5, 110, 110.5, 111, 111.5, 112, 112.5, 113];
+    const s = scoreMarket(pts([...base, ...jump]));
+    expect(s.direction).toBe("up");
+    expect(["rompimento verdadeiro", "tendência"]).toContain(s.classification);
+  });
+});
+
+describe("Smart Profit Guardian (MULT)", () => {
+  const cfg = DEFAULT_GUARDIAN_CONFIG; // TP 0,003 · SL 0,50 · trailing ligado
+
+  it("sells at the +0,003 take profit, with 1e-9 precision", () => {
+    const d = guardianDecision(0.003, 0.003, 0, cfg);
+    expect(d.action).toBe("sell");
+    expect(d.closeReason).toBe("take_profit");
+    // 0,0029 não chega ao alvo — a comparação não arredonda para 2 casas.
+    expect(guardianDecision(0.0029, 0.0029, 0, cfg).action).toBe("hold");
+  });
+
+  it("holds a negative position and waits for recovery (only SL closes negative)", () => {
+    expect(guardianDecision(-0.1, 0, 0, cfg)).toMatchObject({ action: "hold", closeReason: null });
+    expect(guardianDecision(-0.49, 0, 0, cfg)).toMatchObject({ action: "hold", closeReason: null });
+    expect(guardianDecision(-0.5, 0, 0, cfg)).toMatchObject({ action: "sell", closeReason: "stop_loss" });
+    expect(guardianDecision(-0.6, 0, 0, cfg)).toMatchObject({ action: "sell", closeReason: "stop_loss" });
+  });
+
+  it("raises the trailing floor as profit grows and sells on the giveback", () => {
+    expect(guardianFloor(0.002, cfg)).toBe(0); // abaixo do gatilho 0,003
+    expect(guardianFloor(0.003, cfg)).toBe(0.002); // pico − recuo 0,001
+    expect(guardianFloor(0.01, cfg)).toBe(0.009);
+    const d = guardianDecision(0.002, 0.01, 0, cfg); // recuou do pico 0,01 para 0,002
+    expect(d.action).toBe("sell");
+    expect(d.closeReason).toBe("trailing_stop");
+  });
+
+  it("sells on momentum loss after 3 consecutive declines below half the peak", () => {
+    // Pico 0,002 (abaixo do TP 0,003, por isso ainda está aberto) e lucro
+    // a cair para 0,0009 — menos de metade do pico, 3 quedas seguidas.
+    const d = guardianDecision(0.0009, 0.002, 3, cfg);
+    expect(d.action).toBe("sell");
+    expect(d.closeReason).toBe("momentum_loss");
+    // Poucas quedas ou queda pequena: segura.
+    expect(guardianDecision(0.0009, 0.002, 2, cfg).action).toBe("hold");
+    expect(guardianDecision(0.0015, 0.002, 3, cfg).action).toBe("hold");
+  });
+
+  it("holds a small positive profit below the target", () => {
+    expect(guardianDecision(0.001, 0.001, 0, cfg).action).toBe("hold");
+  });
+});
+
+describe("journal (diário local + relatório)", () => {
+  const entry = (over: Partial<JournalEntry>): JournalEntry => ({
+    id: 1,
+    at: 1_700_000_000_000,
+    symbol: "R_100",
+    mode: "multiplier",
+    direction: "MULTUP",
+    stake: 1,
+    score: 91,
+    classification: "tendência",
+    aiDecision: "MULTUP",
+    aiConfidence: 96,
+    aiReason: "Pontuação 91 + momentum",
+    peakProfit: 0.01,
+    pnl: 0.003,
+    status: "WIN",
+    closeReason: "take_profit",
+    ...over,
+  });
+
+  it("summarizes wins, losses and the best market conditions", () => {
+    const s = summarizeJournal([
+      entry({ id: 1 }),
+      entry({ id: 2, pnl: -0.5, status: "LOSS", closeReason: "stop_loss", classification: "lateral" }),
+      entry({ id: 3, status: "OPEN", pnl: null }),
+    ]);
+    expect(s.total).toBe(3);
+    expect(s.closed).toBe(2);
+    expect(s.wins).toBe(1);
+    expect(s.winRate).toBe(50);
+    expect(s.byClassification.find((r) => r.key === "tendência")?.wins).toBe(1);
+    expect(s.byClassification.find((r) => r.key === "lateral")?.wins).toBe(0);
+    expect(s.byDirection.find((r) => r.key === "MULTUP")?.trades).toBe(2);
+  });
+
+  it("loadJournal returns [] on missing or broken storage", () => {
+    expect(loadJournal({ getItem: () => null })).toEqual([]);
+    expect(loadJournal({ getItem: () => "not json" })).toEqual([]);
+  });
+});
+
+describe("precision: PnL at 4 decimals (the 0,003 target)", () => {
+  it("accumulates 0,003 profits without losing them to rounding", () => {
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
+    let total = 0;
+    for (let i = 0; i < 3; i++) total = round4(total + 0.003);
+    expect(total).toBe(0.009);
+    // Com 2 casas, o mesmo acumulado daria 0,00 — é por isso que o hook usa round4.
+    let total2 = 0;
+    for (let i = 0; i < 3; i++) total2 = Math.round((total2 + 0.003) * 100) / 100;
+    expect(total2).toBe(0);
+  });
+});
+
+describe("quality gates: simultaneous trades and capital protection", () => {
+  it("limits simultaneous open trades to 1 by default on MULT", () => {
+    expect(DEFAULT_RISK.maxOpenTrades).toBe(1);
+    expect(canOpenNewTrade(0, 1)).toBe(true);
+    expect(canOpenNewTrade(1, 1)).toBe(false);
+    expect(canOpenNewTrade(0, undefined)).toBe(true);
+  });
+
+  it("hard-stops at the daily profit goal and at the daily loss limit", () => {
+    const r: RiskConfig = { ...risk, dailyProfitGoal: 10, dailyLossLimit: 10 };
+    expect(dailyStopReason(r, 10)).toBe("daily_profit_goal");
+    expect(dailyStopReason(r, -10)).toBe("daily_loss_limit");
+    expect(dailyStopReason(r, 9.999)).toBeNull();
+    expect(dailyStopReason(r, -9.999)).toBeNull();
+  });
+});
+
+describe("DEMO scenario simulation: full MULT cycle end-to-end", () => {
+  it("AI approves → immediate open → negative waits → +0,003 closes → reopens until goal", () => {
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.009, dailyLossLimit: 10, scheduleEnabled: false };
+    const modeMin = OPERATION_MODES.sniper.default; // 95
+    let dailyPnl = 0;
+    let trades = 0;
+    // 1. A IA aprova (96% ≥ 95%) → abertura imediata, sem confirmações extras.
+    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 96, reason: "Pontuação 91" }, modeMin)).toBe("MULTUP");
+    // 2. Posição negativa (−0,10): o Guardian segura e aguarda a recuperação.
+    expect(guardianDecision(-0.1, 0, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("hold");
+    // 3. Recupera e bate +0,003 → venda antecipada.
+    expect(guardianDecision(0.003, 0.003, 0, DEFAULT_GUARDIAN_CONFIG)).toMatchObject({
+      action: "sell",
+      closeReason: "take_profit",
+    });
+    // 4. Ciclo repete até à meta diária de 0,009 (3 × 0,003).
+    while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
+      const dir = aiDecisionAllows({ decision: "MULTUP", confidence: 96, reason: "Pontuação 91" }, modeMin);
+      expect(dir).toBe("MULTUP");
+      expect(shouldEarlySell(0.003, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.003) * 10000) / 10000;
+      trades++;
+    }
+    expect(trades).toBe(3);
+    expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
+  });
+
+  it("no recovery: the −0,50 stop loss closes the position to protect capital", () => {
+    const path = [-0.05, -0.1, -0.2, -0.3, -0.4, -0.49, -0.5];
+    for (const p of path.slice(0, -1)) {
+      expect(guardianDecision(p, 0, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("hold");
+    }
+    expect(guardianDecision(-0.5, 0, 0, DEFAULT_GUARDIAN_CONFIG)).toMatchObject({
+      action: "sell",
+      closeReason: "stop_loss",
+    });
+  });
+
+  it("reconnection with an open position: the Guardian keeps tracking it (no double buy)", () => {
+    // A ordem já aberta está no mapa de contratos abertos → canOpenNewTrade bloqueia a reentrada.
+    expect(canOpenNewTrade(1, 1)).toBe(false);
+    // E o Guardian continua a vigiar o contrato existente.
+    expect(guardianDecision(0.003, 0.003, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("sell");
   });
 });

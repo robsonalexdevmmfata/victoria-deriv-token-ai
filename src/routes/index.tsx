@@ -4,8 +4,11 @@ import { ChatBubble } from "@/components/victoria/ChatBubble";
 import { ConnectionHeader } from "@/components/victoria/ConnectionHeader";
 import { ContractPanel } from "@/components/victoria/ContractPanel";
 import { ControlPanel } from "@/components/victoria/ControlPanel";
+import { DecisionLog } from "@/components/victoria/DecisionLog";
 import { DigitPanel } from "@/components/victoria/DigitPanel";
+import { JournalPanel } from "@/components/victoria/JournalPanel";
 import { MarketPanel } from "@/components/victoria/MarketPanel";
+import { OpenPositionPanel } from "@/components/victoria/OpenPositionPanel";
 import { KpiGrid, TradesTable } from "@/components/victoria/PerformancePanel";
 import { RiskPanel } from "@/components/victoria/RiskPanel";
 import { StrategyPanel } from "@/components/victoria/StrategyPanel";
@@ -40,8 +43,12 @@ function Index() {
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="space-y-4">
           <MarketPanel bot={bot} />
-          <DigitPanel bot={bot} />
+          <DecisionLog bot={bot} />
+          <OpenPositionPanel bot={bot} />
+          {/* O painel de dígitos só faz sentido no modo Dígito. */}
+          {bot.contractMode === "digit" && <DigitPanel bot={bot} />}
           <TradesTable bot={bot} />
+          <JournalPanel bot={bot} />
         </div>
         <aside className="space-y-4">
           <ControlPanel bot={bot} />

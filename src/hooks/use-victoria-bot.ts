@@ -19,27 +19,61 @@ import type {
 import {
   buildProposalParams,
   DEFAULT_CONTRACT_CONFIG,
-  mapSignalToContract,
   shouldEarlySell,
   type ContractConfig,
   type ContractMode,
 } from "@/lib/bot/contracts";
-import { analyze, passesFilter, STRATEGIES_BY_MODE, type PricePoint, type Signal, type StrategyId } from "@/lib/bot/strategies";
 import {
+  analyze,
+  contractLabel,
+  passesFilter,
+  STRATEGIES_BY_MODE,
+  type PricePoint,
+  type Signal,
+  type StrategyId,
+} from "@/lib/bot/strategies";
+import { analyzeMarket, regimeGate, volatilityGate } from "@/lib/bot/filters";
+import {
+  clampConfidenceForMode,
+  DEFAULT_OPERATION_MODE,
+  OPERATION_MODES,
+  type OperationMode,
+} from "@/lib/bot/modes";
+import {
+  canOpenNewTrade,
   dailyStopReason,
   dayKeyLocal,
   DEFAULT_RISK,
+  isPaused,
   nextStake,
+  pauseUntilMs,
+  shouldPauseAfterLosses,
   stopReason,
   STOP_MESSAGES,
   validateStart,
   withinSchedule,
   type RiskConfig,
 } from "@/lib/bot/risk";
-import { aiAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
-import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
+import { aiAllows, aiDecisionAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
+import { confirmTrade, decideTrade } from "@/lib/ai/trade-confirm.functions";
+import { guardianDecision, type CloseReason } from "@/lib/bot/guardian";
+import {
+  loadJournal,
+  saveJournal,
+  summarizeJournal,
+  type JournalEntry,
+  type JournalSummary,
+} from "@/lib/bot/journal";
+import { scoreMarket, type MarketScore } from "@/lib/bot/scoring";
 
 const ACCOUNTS_REFRESH_MS = 30_000;
+/** Sem ticks novos por mais de 10s, os dados estão defasados — não operar. */
+const STALE_TICK_MS = 10_000;
+/** Intervalo mínimo entre decisões da IA no modo Multiplicador (limite da Groq). */
+const AI_DECISION_INTERVAL_MS = 15_000;
+const MAX_DECISION_LOG = 40;
+/** Janela de supressão de motivos repetidos no log de decisões. */
+const DECISION_LOG_DEDUPE_MS = 30_000;
 
 export interface TickPoint extends PricePoint {
   epoch: number;
@@ -60,11 +94,32 @@ export interface TradeRow {
   maxPayout: number | null;
   /** true quando o contrato foi vendido antecipado pelo bot (TP/SL). */
   soldEarly: boolean;
+  /** Melhor lucro atingido enquanto o contrato esteve aberto (Guardian). */
+  peakProfit: number;
+  /** Preço de venda disponível neste momento (MULT/ACCU). */
+  sellPrice: number | null;
+  /** Motivo da entrada (sinal ou veredito da IA). */
+  entryReason: string | null;
+  /** Motivo do fecho ("Atingiu +0,003", "Stop loss -0,50", …). */
+  closeReason: CloseReason | null;
+}
+
+/** Entrada do log de decisões: por que entrou ou por que NÃO entrou. */
+export interface DecisionEntry {
+  id: number;
+  at: number;
+  kind: "entry" | "skip" | "info";
+  reason: string;
 }
 
 const MAX_TICKS = 300;
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+/**
+ * Arredondamento de 4 casas para acumular PnL: o alvo do Multiplicador é
+ * 0,003 — arredondar para 2 casas faria cada lucro de 0,003 desaparecer
+ * (0,00) e a meta diária nunca acumulava. Comparações de lucro usam o valor bruto.
+ */
+const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
 /** Resposta de GET /api/connect (o token nunca sai do servidor). */
 export interface ServerAccountSummary {
@@ -104,7 +159,9 @@ export function useVictoriaBot() {
 
   // --- AI (Groq) confirmation
   const [aiConfirm, setAiConfirm] = useState(true);
-  const [aiMinConfidence, setAiMinConfidence] = useState(70);
+  const [aiMinConfidence, setAiMinConfidenceState] = useState(
+    OPERATION_MODES[DEFAULT_OPERATION_MODE].default,
+  );
   const [lastAiVerdict, setLastAiVerdict] = useState<(AiVerdict & { at: number; asked: string }) | null>(null);
   const [aiThinking, setAiThinking] = useState(false);
 
@@ -112,9 +169,30 @@ export function useVictoriaBot() {
   const [symbol, setSymbolState] = useState("R_100");
   const [ticks, setTicks] = useState<TickPoint[]>([]);
 
+  // --- modo de operação por confiança (Sniper / Conservador / Agressivo)
+  // O modo trava os dois limites de confiança na sua faixa: o slider da
+  // estratégia e o da IA movem-se sempre juntos dentro do modo.
+  const [operationMode, setOperationModeState] = useState<OperationMode>(DEFAULT_OPERATION_MODE);
+  const [minConfidence, setMinConfidenceState] = useState(
+    OPERATION_MODES[DEFAULT_OPERATION_MODE].default,
+  );
+  const setMinConfidence = useCallback(
+    (v: number) => setMinConfidenceState(clampConfidenceForMode(operationMode, v)),
+    [operationMode],
+  );
+  const setAiMinConfidence = useCallback(
+    (v: number) => setAiMinConfidenceState(clampConfidenceForMode(operationMode, v)),
+    [operationMode],
+  );
+  const setOperationMode = useCallback((m: OperationMode) => {
+    setOperationModeState(m);
+    const def = OPERATION_MODES[m].default;
+    setMinConfidenceState(def);
+    setAiMinConfidenceState(def);
+  }, []);
+
   // --- strategy & risk
   const [strategy, setStrategy] = useState<StrategyId>("bollinger");
-  const [minConfidence, setMinConfidence] = useState(75);
   const [analysisWindow, setAnalysisWindowRaw] = useState(10);
   /** Janela de análise em ticks (1–10). O setter trava o valor no intervalo. */
   const setAnalysisWindow = useCallback(
@@ -132,6 +210,49 @@ export function useVictoriaBot() {
   const [trades, setTrades] = useState<TradeRow[]>([]);
   const [lastSignal, setLastSignal] = useState<Signal | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // --- log de decisões (transparência: por que entrou / por que não entrou)
+  const [decisionLog, setDecisionLog] = useState<DecisionEntry[]>([]);
+  const decisionLogRef = useRef<DecisionEntry[]>([]);
+  const decisionIdRef = useRef(0);
+  const logDecision = useCallback((kind: DecisionEntry["kind"], reason: string) => {
+    const now = Date.now();
+    const last = decisionLogRef.current[0];
+    if (last && last.kind === kind && last.reason === reason && now - last.at < DECISION_LOG_DEDUPE_MS)
+      return; // mesmo motivo repetido: não inundar o log
+    const entry: DecisionEntry = { id: ++decisionIdRef.current, at: now, kind, reason };
+    const next = [entry, ...decisionLogRef.current].slice(0, MAX_DECISION_LOG);
+    decisionLogRef.current = next;
+    setDecisionLog(next);
+  }, []);
+
+  // --- pausa por perdas seguidas (com cooldown, retoma sozinha)
+  const [pausedUntil, setPausedUntil] = useState<number | null>(null);
+  const pausedUntilRef = useRef<number | null>(null);
+  const setPaused = useCallback((until: number | null) => {
+    pausedUntilRef.current = until;
+    setPausedUntil(until);
+  }, []);
+
+  // --- frescura dos dados e throttle da IA
+  const lastTickAtRef = useRef(0);
+  const [lastTickAt, setLastTickAt] = useState(0);
+  const [ticksStale, setTicksStale] = useState(false);
+  const lastAiAskAtRef = useRef(0);
+
+  // --- pontuação do motor (Multiplicador) e diário de operações
+  const [lastScore, setLastScore] = useState<MarketScore | null>(null);
+  const [journal, setJournal] = useState<JournalEntry[]>(() => loadJournal());
+  useEffect(() => {
+    saveJournal(journal);
+  }, [journal]);
+  const journalSummary: JournalSummary = useMemo(() => summarizeJournal(journal), [journal]);
+
+  // --- estado da ligação (para o filtro de qualidade)
+  const statusRef = useRef<ConnectionStatus>("disconnected");
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
 
   // refs mirrored for the socket callbacks
   const socketRef = useRef<DerivSocket | null>(null);
@@ -164,6 +285,16 @@ export function useVictoriaBot() {
         takeProfit: number | null;
         stopLoss: number | null;
         sellRequested?: boolean;
+        /** Melhor lucro atingido (Guardian). */
+        peakProfit: number;
+        /** Último lucro visto (para contar quedas seguidas). */
+        lastProfit: number | null;
+        /** Nº de atualizações seguidas em que o lucro caiu. */
+        declines: number;
+        /** Motivo do fecho pedido pelo Guardian. */
+        closeReason: CloseReason | null;
+        /** Não tentar vender de novo antes deste instante (após falha). */
+        sellRetryAt: number;
       }
     >(),
   );
@@ -238,14 +369,19 @@ export function useVictoriaBot() {
     if (message) toast.warning(message);
   }, []);
 
-  /** Venda antecipada de um contrato aberto (MULT/ACCU): price 0 = vender ao preço de mercado. */
-  const sellContract = useCallback(async (contractId: number) => {
+  /**
+   * Venda antecipada de um contrato aberto (MULT/ACCU): price 0 = vender ao preço de mercado.
+   * Devolve true só quando a API da Deriv confirma a venda — nunca se simula o encerramento:
+   * a operação só é dada como fechada quando o `proposal_open_contract` reporta is_sold=1.
+   */
+  const sellContract = useCallback(async (contractId: number): Promise<boolean> => {
     const sock = socketRef.current;
-    if (!sock?.isOpen) return;
+    if (!sock?.isOpen) return false;
     try {
-      await sock.send<SellResponse>({ sell: contractId, price: 0 });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Falha ao vender o contrato");
+      const res = await sock.send<SellResponse>({ sell: contractId, price: 0 });
+      return res.sell != null;
+    } catch {
+      return false;
     }
   }, []);
 
@@ -260,6 +396,7 @@ export function useVictoriaBot() {
       const entry = num(c.entry_spot);
       const exit = num(c.exit_spot);
       const profit = num(c.profit);
+      const sellPrice = num(c.bid_price) ?? num(c.current_value);
       const sold = c.is_sold === 1;
 
       setTrades((rows) =>
@@ -270,25 +407,62 @@ export function useVictoriaBot() {
                 entry: entry ?? r.entry,
                 exit: exit ?? r.exit,
                 pnl: profit ?? r.pnl,
+                peakProfit: profit != null ? Math.max(r.peakProfit, profit) : r.peakProfit,
+                sellPrice: sellPrice ?? r.sellPrice,
                 status: sold ? ((profit ?? 0) > 0 ? "WIN" : "LOSS") : "OPEN",
                 soldEarly: sold ? (tracked.sellRequested ?? false) : r.soldEarly,
+                closeReason: sold ? (tracked.closeReason ?? r.closeReason) : r.closeReason,
               }
             : r,
         ),
       );
 
-      // Contrato ainda aberto: venda antecipada (MULT/ACCU) quando bater o TP ou o SL.
+      // Contrato ainda aberto: o Smart Profit Guardian decide segurar ou vender.
       if (!sold) {
-        if (
-          profit != null &&
-          tracked.mode !== "rise_fall" &&
-          tracked.mode !== "digit" &&
-          !tracked.sellRequested
-        ) {
-          const { contractCfg: cc } = cfgRef.current;
-          if (shouldEarlySell(profit, tracked.takeProfit, tracked.stopLoss, cc.earlySell)) {
-            tracked.sellRequested = true;
-            void sellContract(id);
+        if (profit != null && !tracked.sellRequested) {
+          // Atualiza o pico e as quedas seguidas do lucro.
+          if (profit > tracked.peakProfit) tracked.peakProfit = profit;
+          tracked.declines =
+            tracked.lastProfit != null && profit < tracked.lastProfit ? tracked.declines + 1 : 0;
+          tracked.lastProfit = profit;
+
+          if (tracked.mode === "multiplier") {
+            const { contractCfg: cc } = cfgRef.current;
+            const decision = guardianDecision(profit, tracked.peakProfit, tracked.declines, {
+              takeProfit: cc.multTakeProfit,
+              stopLoss: cc.multStopLoss,
+              trailingEnabled: cc.multTrailingEnabled,
+              trailingTrigger: cc.multTrailingTrigger,
+              trailingGiveback: cc.multTrailingGiveback,
+            });
+            if (decision.action === "sell" && Date.now() >= tracked.sellRetryAt) {
+              tracked.sellRequested = true;
+              tracked.closeReason = decision.closeReason;
+              void sellContract(id).then((ok) => {
+                if (!ok) {
+                  // Venda não confirmada pela API: não simular o fecho — tenta de novo no próximo tick.
+                  tracked.sellRequested = false;
+                  tracked.sellRetryAt = Date.now() + 5_000;
+                  logDecision(
+                    "info",
+                    "Venda antecipada indisponível — o contrato continua aberto; o stop loss da Deriv continua ativo",
+                  );
+                  toast.error("Venda antecipada indisponível — o contrato continua aberto");
+                }
+              });
+            }
+          } else if (tracked.mode === "accumulator") {
+            const { contractCfg: cc } = cfgRef.current;
+            if (shouldEarlySell(profit, tracked.takeProfit, null, cc.earlySell) && Date.now() >= tracked.sellRetryAt) {
+              tracked.sellRequested = true;
+              tracked.closeReason = "take_profit";
+              void sellContract(id).then((ok) => {
+                if (!ok) {
+                  tracked.sellRequested = false;
+                  tracked.sellRetryAt = Date.now() + 5_000;
+                }
+              });
+            }
           }
         }
         return;
@@ -300,159 +474,122 @@ export function useVictoriaBot() {
       const pnl = profit ?? 0;
       const lost = pnl <= 0;
       resetDailyIfNeeded();
-      dailyStatsRef.current.totalPnl = round2(dailyStatsRef.current.totalPnl + pnl);
+      // Precisão de 4 casas: lucros de 0,003 não podem ser arredondados para 2 casas.
+      dailyStatsRef.current.totalPnl = round4(dailyStatsRef.current.totalPnl + pnl);
       statsRef.current = {
-        totalPnl: Math.round((statsRef.current.totalPnl + pnl) * 100) / 100,
+        totalPnl: round4(statsRef.current.totalPnl + pnl),
         consecutiveLosses: lost ? statsRef.current.consecutiveLosses + 1 : 0,
       };
       lastStakeRef.current = tracked.stake;
       lastWasLossRef.current = lost;
       setBusyBoth(false);
+      const closeReason = tracked.closeReason;
+      const closeLabel =
+        closeReason === "take_profit"
+          ? "Atingiu +0,003"
+          : closeReason === "stop_loss"
+            ? "Stop loss -0,50"
+            : closeReason === "trailing_stop"
+              ? "Trailing stop"
+              : closeReason === "momentum_loss"
+                ? "Perda de momentum"
+                : closeReason === "expired"
+                  ? "Contrato expirado"
+                  : "Fecho da Deriv";
+      logDecision(
+        "info",
+        `Ordem fechada: ${lost ? "LOSS" : "WIN"} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} USD — ${closeLabel}`,
+      );
+      // Atualiza o diário com o resultado final e o motivo do fecho.
+      setJournal((rows) =>
+        rows.map((j) =>
+          j.id === id
+            ? {
+                ...j,
+                pnl,
+                status: lost ? ("LOSS" as const) : ("WIN" as const),
+                closeReason,
+                peakProfit: Math.max(j.peakProfit, tracked.peakProfit),
+              }
+            : j,
+        ),
+      );
 
       if (runningRef.current) {
         const { risk: r } = cfgRef.current;
         const upcoming = nextStake(r, tracked.stake, lost);
         const reason =
           stopReason(r, statsRef.current, upcoming) ?? dailyStopReason(r, dailyStatsRef.current.totalPnl);
-        if (reason) stopBot(STOP_MESSAGES[reason]);
+        if (reason) {
+          logDecision("info", STOP_MESSAGES[reason]);
+          stopBot(STOP_MESSAGES[reason]);
+        } else if (lost && shouldPauseAfterLosses(statsRef.current.consecutiveLosses, r.maxConsecutiveLosses)) {
+          // Pausa por perdas seguidas (não para a sessão): retoma sozinha após o cooldown.
+          const until = pauseUntilMs(Date.now(), r.lossCooldownMinutes);
+          setPaused(until);
+          logDecision(
+            "info",
+            `Pausa após ${statsRef.current.consecutiveLosses} perdas seguidas — volta às ${new Date(until).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`,
+          );
+        }
       }
     },
-    [stopBot, sellContract, resetDailyIfNeeded],
+    [stopBot, sellContract, resetDailyIfNeeded, logDecision, setPaused],
   );
 
-  // ---------- trading decision on each tick
-  const maybeTrade = useCallback(async () => {
-    if (!runningRef.current || busyRef.current || modeRef.current !== "auth") return;
-    const sock = socketRef.current;
-    if (!sock?.isOpen) return;
-    const {
-      strategy: s,
-      minConfidence: mc,
-      analysisWindow: w,
-      risk: r,
-      aiConfirm: useAi,
-      aiMinConfidence: aiMin,
-      contractMode: cm,
-      contractCfg: cc,
-    } = cfgRef.current;
-
-    // Janela de horário: fora dela, não abre novas operações.
-    if (r.scheduleEnabled && !withinSchedule(r.scheduleStart, r.scheduleEnd)) return;
-
-    // Meta diária: para o dia ao atingir.
-    resetDailyIfNeeded();
-    const daily = dailyStopReason(r, dailyStatsRef.current.totalPnl);
-    if (daily) {
-      stopBot(STOP_MESSAGES[daily]);
-      return;
-    }
-
-    const signal = analyze(s, ticksRef.current, w, cc.tickDuration);
-    setLastSignal(signal);
-    if (!passesFilter(signal, mc) || !signal.contractType) return;
-
-    // O sinal tem de ser do tipo do modo de contrato selecionado.
-    if (cm === "accumulator" && signal.contractType !== "ACCU") return;
-    if (cm === "digit" && signal.contractType !== "DIGITEVEN" && signal.contractType !== "DIGITODD") return;
-    if (
-      (cm === "rise_fall" || cm === "multiplier") &&
-      signal.contractType !== "CALL" &&
-      signal.contractType !== "PUT"
-    )
-      return;
-
-    const tradeType: ContractType =
-      cm === "multiplier" ? mapSignalToContract(signal.contractType as "CALL" | "PUT", cm) : signal.contractType;
-
-    const stake = nextStake(r, lastStakeRef.current, lastWasLossRef.current);
-    const reason = stopReason(r, statsRef.current, stake);
-    if (reason) {
-      stopBot(STOP_MESSAGES[reason]);
-      return;
-    }
-    if (useAi && !canAskAi(aiRejectedAtRef.current, Date.now())) return;
-
-    setBusyBoth(true);
-    try {
-      if (useAi) {
-        setAiThinking(true);
-        const contractInfo: {
-          takeProfit?: number;
-          stopLoss?: number;
-          multiplier?: number;
-          growthRate?: number;
-        } = {};
-        if (cm === "multiplier") {
-          contractInfo.takeProfit = cc.multTakeProfit;
-          contractInfo.stopLoss = cc.multStopLoss;
-          contractInfo.multiplier = cc.multiplier;
-        }
-        if (cm === "accumulator") {
-          contractInfo.takeProfit = cc.accuTakeProfit;
-          contractInfo.growthRate = cc.growthRate;
-        }
-        const verdict = await confirmTrade({
-          data: {
-            symbol: symbolRef.current,
-            strategy: s,
-            mode: cm,
-            tradeType,
-            signal: {
-              contractType: signal.contractType,
-              confidence: signal.confidence,
-              reason: signal.reason,
-              duration: signal.duration,
-            },
-            contract: contractInfo,
-            market: summarizeTicks(ticksRef.current),
-            recentResults: tradesRef.current
-              .filter((t) => t.status !== "OPEN")
-              .slice(0, 10)
-              .map((t) => ({ type: t.type, result: t.status as "WIN" | "LOSS", pnl: t.pnl ?? 0 })),
-            consecutiveLosses: statsRef.current.consecutiveLosses,
-          },
-        }).catch(
-          (e): AiVerdict => ({
-            decision: "SKIP",
-            confidence: 0,
-            reason: e instanceof Error ? e.message : "IA indisponível",
-            failed: true,
-          }),
-        );
-        setAiThinking(false);
-        setLastAiVerdict({ ...verdict, at: Date.now(), asked: tradeType });
-        if (!aiAllows(signal, verdict, aiMin, tradeType)) {
-          aiRejectedAtRef.current = Date.now();
-          setBusyBoth(false);
-          return;
-        }
-        aiRejectedAtRef.current = null;
-      }
-      if (!runningRef.current) {
-        setBusyBoth(false);
-        return;
-      }
+  /**
+   * Envia a proposta e a compra (caminho único de execução). O `busy` já
+   * está ativo quando é chamado, por isso um retry nunca compra duas vezes.
+   * Devolve true quando a ordem foi colocada, false quando foi abortada.
+   * `meta` regista o contexto da entrada no diário (pontuação, IA).
+   */
+  const placeOrder = useCallback(
+    async (
+      tradeType: ContractType,
+      signal: Signal,
+      meta?: {
+        score?: number | null;
+        classification?: string | null;
+        aiDecision?: string | null;
+        aiConfidence?: number | null;
+        aiReason?: string | null;
+      },
+    ): Promise<boolean> => {
+      const sock = socketRef.current;
+      if (!sock?.isOpen) throw new Error("Sem ligação à Deriv");
+      const { contractMode: cm, contractCfg: cc, risk: r } = cfgRef.current;
+      const stake = nextStake(r, lastStakeRef.current, lastWasLossRef.current);
+      if (!runningRef.current) return false;
+      const direction: ContractType =
+        cm === "multiplier" ? (tradeType === "MULTUP" ? "CALL" : "PUT") : tradeType;
       const prop = await sock.send<ProposalResponse>(
         buildProposalParams({
           mode: cm,
-          direction: signal.contractType,
+          direction,
           stake,
           currency: currencyRef.current,
           symbol: symbolRef.current,
           contract: cc,
         }),
       );
-      if (!runningRef.current || !prop.proposal) {
-        setBusyBoth(false);
-        return;
-      }
+      if (!runningRef.current || !prop.proposal) return false;
       const bought = await sock.send<BuyResponse>({ buy: prop.proposal.id, price: prop.proposal.ask_price });
       const b = bought.buy;
       if (!b) throw new Error("Compra não confirmada");
       const maxPayout = prop.proposal.contract_details?.maximum_payout ?? null;
       const tp = cm === "multiplier" ? cc.multTakeProfit : cm === "accumulator" ? cc.accuTakeProfit : null;
       const sl = cm === "multiplier" ? cc.multStopLoss : null;
-      openContractsRef.current.set(b.contract_id, { stake: b.buy_price, mode: cm, takeProfit: tp, stopLoss: sl });
+      openContractsRef.current.set(b.contract_id, {
+        stake: b.buy_price,
+        mode: cm,
+        takeProfit: tp,
+        stopLoss: sl,
+        peakProfit: 0,
+        lastProfit: null,
+        declines: 0,
+        closeReason: null,
+        sellRetryAt: 0,
+      });
       const after = num(b.balance_after);
       if (after != null) setBalance((prev) => (prev ? { ...prev, value: after } : prev));
       setTrades((rows) =>
@@ -470,17 +607,356 @@ export function useVictoriaBot() {
             status: "OPEN" as const,
             maxPayout,
             soldEarly: false,
+            peakProfit: 0,
+            sellPrice: null,
+            entryReason: signal.reason,
+            closeReason: null,
+          },
+          ...rows,
+        ].slice(0, 200),
+      );
+      logDecision(
+        "entry",
+        `Ordem aberta: ${contractLabel(tradeType)} $${b.buy_price.toFixed(2)} — ${signal.reason}`,
+      );
+      setJournal((rows) =>
+        [
+          {
+            id: b.contract_id,
+            at: b.purchase_time * 1000,
+            symbol: symbolRef.current,
+            mode: cm,
+            direction: tradeType,
+            stake: b.buy_price,
+            score: meta?.score ?? null,
+            classification: meta?.classification ?? null,
+            aiDecision: meta?.aiDecision ?? null,
+            aiConfidence: meta?.aiConfidence ?? null,
+            aiReason: meta?.aiReason ?? null,
+            peakProfit: 0,
+            pnl: null,
+            status: "OPEN" as const,
+            closeReason: null,
           },
           ...rows,
         ].slice(0, 200),
       );
       sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
+      return true;
+    },
+    [logDecision],
+  );
+
+  // ---------- trading decision on each tick
+  const maybeTrade = useCallback(async () => {
+    if (!runningRef.current || busyRef.current || modeRef.current !== "auth") return;
+    const sock = socketRef.current;
+    if (!sock?.isOpen) return;
+    const {
+      strategy: s,
+      minConfidence: mc,
+      analysisWindow: w,
+      risk: r,
+      aiConfirm: useAi,
+      aiMinConfidence: aiMin,
+      contractMode: cm,
+      contractCfg: cc,
+    } = cfgRef.current;
+    const now = Date.now();
+
+    // 1. Janela de horário: fora dela, não abre novas operações.
+    if (r.scheduleEnabled && !withinSchedule(r.scheduleStart, r.scheduleEnd)) {
+      logDecision("skip", `Fora do horário (${r.scheduleStart}–${r.scheduleEnd})`);
+      return;
+    }
+
+    // 2. Meta diária: para o dia ao atingir.
+    resetDailyIfNeeded();
+    const daily = dailyStopReason(r, dailyStatsRef.current.totalPnl);
+    if (daily) {
+      logDecision("info", STOP_MESSAGES[daily]);
+      stopBot(STOP_MESSAGES[daily]);
+      return;
+    }
+
+    // 3. Pausa por perdas seguidas: retoma sozinha quando o cooldown expirar.
+    if (pausedUntilRef.current != null) {
+      if (isPaused(pausedUntilRef.current, now)) {
+        logDecision(
+          "skip",
+          `Em pausa após perdas seguidas — volta às ${new Date(pausedUntilRef.current).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`,
+        );
+        return;
+      }
+      setPaused(null);
+      statsRef.current = { ...statsRef.current, consecutiveLosses: 0 };
+      logDecision("info", "Pausa terminada — a retomar com o contador de perdas a zero");
+    }
+
+    // 4. Dados defasados: sem ticks novos, não operar.
+    if (now - lastTickAtRef.current > STALE_TICK_MS) {
+      setTicksStale(true);
+      logDecision("skip", "Dados defasados — sem ticks recentes");
+      return;
+    }
+    setTicksStale(false);
+
+    // 5. Contexto de mercado (regime + volatilidade) — trava de segurança comum.
+    const ctx = analyzeMarket(ticksRef.current);
+    if (!ctx.enoughData) {
+      logDecision("skip", "A recolher dados de mercado…");
+      return;
+    }
+
+    // 5b. Filtro de qualidade: ligação, simultâneas e sincronização.
+    if (statusRef.current !== "connected") {
+      logDecision("skip", "Ligação instável — a aguardar ligação à Deriv");
+      return;
+    }
+    if (!canOpenNewTrade(openContractsRef.current.size, r.maxOpenTrades)) {
+      logDecision("skip", `Já há ${openContractsRef.current.size} operação(ões) aberta(s) — limite atingido`);
+      return;
+    }
+    if (tradesRef.current.some((t) => t.status === "OPEN" && !openContractsRef.current.has(t.id))) {
+      logDecision("skip", "A sincronizar a operação aberta…");
+      return;
+    }
+
+    // 6. Decisão de entrada — separada por modo, sem vazamento entre modos.
+    let tradeType: ContractType = "CALL";
+    let signal: Signal = { contractType: null, confidence: 0, reason: "", duration: 0 };
+    let score: MarketScore | null = null;
+
+    if (cm === "multiplier") {
+      // Multiplicador: pontuação do motor + IA (Groq) como segunda validação.
+      // Abertura imediata após a aprovação da IA — sem confirmações extras.
+      score = scoreMarket(ticksRef.current);
+      setLastScore(score);
+      const vg = volatilityGate(ctx);
+      if (!vg.ok) {
+        logDecision("skip", vg.reason);
+        return;
+      }
+      const blockedClassifications: MarketScore["classification"][] = [
+        "dados insuficientes",
+        "volatilidade excessiva",
+        "mercado parado",
+        "indicadores conflitantes",
+        "sem direção",
+        "lateral",
+        "rompimento falso",
+      ];
+      if (blockedClassifications.includes(score.classification)) {
+        logDecision("skip", `${score.classification} — ${score.reasons[0] ?? "sem entrada"}`);
+        return;
+      }
+      if (score.direction === null || score.score < mc) {
+        logDecision(
+          "skip",
+          score.direction === null
+            ? `Sem direção — ${score.reasons[0] ?? "pontuação sem direção"}`
+            : `Pontuação ${score.score}% abaixo do mínimo ${mc}% (${score.classification})`,
+        );
+        return;
+      }
+      if (now - lastAiAskAtRef.current < AI_DECISION_INTERVAL_MS) return; // throttle (silencioso)
+      lastAiAskAtRef.current = now;
+      setBusyBoth(true);
+      try {
+        setAiThinking(true);
+        const verdict = await decideTrade({
+          symbol: symbolRef.current,
+          mode: "multiplier",
+          market: summarizeTicks(ticksRef.current),
+          score: score.score,
+          classification: score.classification,
+          direction: score.direction,
+          breakdown: score.breakdown,
+          indicators: score.indicators,
+          regime: ctx.regime,
+          trendStrength: ctx.trendStrength,
+          volatility: ctx.volatilityState,
+          volatilityRatio: ctx.volatilityRatio,
+          dayPnl: dailyStatsRef.current.totalPnl,
+          hour: new Date().toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" }),
+          recentResults: tradesRef.current
+            .filter((t) => t.status !== "OPEN")
+            .slice(0, 10)
+            .map((t) => ({ type: t.type, result: t.status as "WIN" | "LOSS", pnl: t.pnl ?? 0 })),
+          consecutiveLosses: statsRef.current.consecutiveLosses,
+        }).catch(
+          (e): AiVerdict => ({
+            decision: "SKIP",
+            confidence: 0,
+            reason: e instanceof Error ? e.message : "IA indisponível",
+            failed: true,
+          }),
+        );
+        setAiThinking(false);
+        const direction = aiDecisionAllows(verdict, aiMin);
+        signal = {
+          contractType: verdict.decision === "SKIP" ? null : verdict.decision,
+          confidence: verdict.confidence,
+          reason: verdict.reason,
+          duration: 0,
+        };
+        setLastSignal(signal);
+        setLastAiVerdict({ ...verdict, at: Date.now(), asked: direction ?? "MULTUP" });
+        if (!direction) {
+          logDecision(
+            "skip",
+            verdict.failed
+              ? `IA indisponível — ${verdict.reason}`
+              : `IA recusou (${verdict.confidence}% < mínimo ${aiMin}%) — ${verdict.reason}`,
+          );
+          setBusyBoth(false);
+          return;
+        }
+        tradeType = direction;
+      } catch (e) {
+        setAiThinking(false);
+        setBusyBoth(false);
+        toast.error(e instanceof Error ? e.message : "Falha ao pedir decisão à IA");
+        return;
+      }
+    } else {
+      // Restantes modos: filtros determinísticos + sinal da estratégia + IA a confirmar.
+      if (s === "bollinger" || s === "momentum") {
+        const rg = regimeGate(s, ctx);
+        if (!rg.ok) {
+          logDecision("skip", rg.reason);
+          return;
+        }
+      }
+      const vg = volatilityGate(ctx);
+      if (!vg.ok) {
+        logDecision("skip", vg.reason);
+        return;
+      }
+      signal = analyze(s, ticksRef.current, w, cc.tickDuration);
+      setLastSignal(signal);
+      if (!passesFilter(signal, mc) || !signal.contractType) {
+        logDecision(
+          "skip",
+          signal.contractType ? `Sinal ${signal.confidence}% abaixo do mínimo ${mc}%` : signal.reason,
+        );
+        return;
+      }
+      // O sinal tem de ser do tipo do modo de contrato selecionado.
+      if (cm === "accumulator" && signal.contractType !== "ACCU") return;
+      if (cm === "digit" && signal.contractType !== "DIGITEVEN" && signal.contractType !== "DIGITODD")
+        return;
+      if (cm === "rise_fall" && signal.contractType !== "CALL" && signal.contractType !== "PUT") return;
+      tradeType = signal.contractType;
+
+      const stake = nextStake(r, lastStakeRef.current, lastWasLossRef.current);
+      const reason = stopReason(r, statsRef.current, stake);
+      if (reason) {
+        logDecision("info", STOP_MESSAGES[reason]);
+        stopBot(STOP_MESSAGES[reason]);
+        return;
+      }
+      if (useAi && !canAskAi(aiRejectedAtRef.current, Date.now())) return;
+
+      setBusyBoth(true);
+      try {
+        if (useAi) {
+          setAiThinking(true);
+          const contractInfo: {
+            takeProfit?: number;
+            stopLoss?: number;
+            multiplier?: number;
+            growthRate?: number;
+          } = {};
+          if (cm === "accumulator") {
+            contractInfo.takeProfit = cc.accuTakeProfit;
+            contractInfo.growthRate = cc.growthRate;
+          }
+          const verdict = await confirmTrade({
+            data: {
+              symbol: symbolRef.current,
+              strategy: s,
+              mode: cm,
+              tradeType,
+              signal: {
+                contractType: signal.contractType,
+                confidence: signal.confidence,
+                reason: signal.reason,
+                duration: signal.duration,
+              },
+              contract: contractInfo,
+              market: summarizeTicks(ticksRef.current),
+              recentResults: tradesRef.current
+                .filter((t) => t.status !== "OPEN")
+                .slice(0, 10)
+                .map((t) => ({ type: t.type, result: t.status as "WIN" | "LOSS", pnl: t.pnl ?? 0 })),
+              consecutiveLosses: statsRef.current.consecutiveLosses,
+            },
+          }).catch(
+            (e): AiVerdict => ({
+              decision: "SKIP",
+              confidence: 0,
+              reason: e instanceof Error ? e.message : "IA indisponível",
+              failed: true,
+            }),
+          );
+          setAiThinking(false);
+          setLastAiVerdict({ ...verdict, at: Date.now(), asked: tradeType });
+          if (!aiAllows(signal, verdict, aiMin, tradeType)) {
+            aiRejectedAtRef.current = Date.now();
+            logDecision(
+              "skip",
+              verdict.failed
+                ? `IA indisponível — ${verdict.reason}`
+                : `IA recusou (${verdict.confidence}% < mínimo ${aiMin}%) — ${verdict.reason}`,
+            );
+            setBusyBoth(false);
+            return;
+          }
+          aiRejectedAtRef.current = null;
+        }
+        if (!runningRef.current) {
+          setBusyBoth(false);
+          return;
+        }
+        const placed = await placeOrder(tradeType, signal);
+        if (!placed) setBusyBoth(false);
+      } catch (e) {
+        setAiThinking(false);
+        setBusyBoth(false);
+        toast.error(e instanceof Error ? e.message : "Falha ao enviar ordem");
+      }
+      return;
+    }
+
+    // Multiplicador: verificações finais e compra imediata (a IA já aprovou).
+    const stake = nextStake(r, lastStakeRef.current, lastWasLossRef.current);
+    const reason = stopReason(r, statsRef.current, stake);
+    if (reason) {
+      logDecision("info", STOP_MESSAGES[reason]);
+      setBusyBoth(false);
+      stopBot(STOP_MESSAGES[reason]);
+      return;
+    }
+    if (!runningRef.current) {
+      setBusyBoth(false);
+      return;
+    }
+    try {
+      const placed = await placeOrder(tradeType, signal, {
+        score: score?.score ?? null,
+        classification: score?.classification ?? null,
+        aiDecision: signal.contractType,
+        aiConfidence: signal.confidence,
+        aiReason: signal.reason,
+      });
+      if (!placed) setBusyBoth(false);
     } catch (e) {
       setAiThinking(false);
       setBusyBoth(false);
       toast.error(e instanceof Error ? e.message : "Falha ao enviar ordem");
     }
-  }, [stopBot, resetDailyIfNeeded]);
+  }, [stopBot, resetDailyIfNeeded, logDecision, setPaused, placeOrder]);
 
   // ---------- message router
   const onMessage = useCallback(
@@ -497,6 +973,8 @@ export function useVictoriaBot() {
           const pts: TickPoint[] = h.prices.map((q, i) => ({ quote: q, epoch: h.times[i] ?? 0, pipSize: pip }));
           ticksRef.current = pts.slice(-MAX_TICKS);
           setTicks(ticksRef.current);
+          lastTickAtRef.current = Date.now();
+          setLastTickAt(lastTickAtRef.current);
           break;
         }
         case "tick": {
@@ -504,6 +982,8 @@ export function useVictoriaBot() {
           if (!t || t.symbol !== symbolRef.current) return;
           const last = ticksRef.current[ticksRef.current.length - 1];
           if (last && last.epoch >= t.epoch) return;
+          lastTickAtRef.current = Date.now();
+          setLastTickAt(lastTickAtRef.current);
           ticksRef.current = [...ticksRef.current, { quote: t.quote, epoch: t.epoch, pipSize: t.pip_size }].slice(
             -MAX_TICKS,
           );
@@ -684,6 +1164,8 @@ export function useVictoriaBot() {
     (m: ContractMode) => {
       if (runningRef.current) return;
       setContractModeState(m);
+      // No Multiplicador a IA decide as entradas — a confirmação não pode ser desligada.
+      if (m === "multiplier") setAiConfirm(true);
       const compatible = STRATEGIES_BY_MODE[m];
       if (!compatible.includes(strategy)) {
         const first = compatible[0];
@@ -745,7 +1227,7 @@ export function useVictoriaBot() {
     const losses = closed.length - wins;
     const pnl = closed.reduce((a, t) => a + (t.pnl ?? 0), 0);
     const todayKey = dayKeyLocal();
-    const dailyPnl = round2(
+    const dailyPnl = round4(
       closed
         .filter((t) => dayKeyLocal(new Date(t.time)) === todayKey)
         .reduce((a, t) => a + (t.pnl ?? 0), 0),
@@ -755,7 +1237,7 @@ export function useVictoriaBot() {
       wins,
       losses,
       winRate: closed.length ? (wins / closed.length) * 100 : 0,
-      pnl: Math.round(pnl * 100) / 100,
+      pnl: round4(pnl),
       dailyPnl,
       open: trades.length - closed.length,
     };
@@ -764,6 +1246,17 @@ export function useVictoriaBot() {
   /** Dentro da janela de horário configurada (ou sem horário definido). */
   const inSchedule = !risk.scheduleEnabled || withinSchedule(risk.scheduleStart, risk.scheduleEnd);
 
+  /** Estado atual do bot em linguagem clara (para o painel de estado). */
+  const botStatus = useMemo(() => {
+    if (!running) return "Parado";
+    if (pausedUntil != null && Date.now() < pausedUntil) return "Em pausa (cooldown)";
+    if (!inSchedule) return "Fora do horário";
+    if (ticksStale) return "Dados defasados";
+    if (busy) return "Em operação…";
+    if (aiThinking) return "IA a analisar…";
+    return "À procura de sinal";
+  }, [running, pausedUntil, inSchedule, ticksStale, busy, aiThinking]);
+
   /** Snapshot of the dashboard sent with every chat message so the AI can give concrete advice. */
   const getAiContext = useCallback(
     () => ({
@@ -771,18 +1264,25 @@ export function useVictoriaBot() {
       contaAtiva: account ? { tipo: account.account_type, id: account.account_id } : null,
       saldos: balances,
       roboEmExecucao: running,
+      estadoBot: botStatus,
       ativo: symbol,
+      modoOperacao: operationMode,
       estrategia: strategy,
       confiancaMinima: minConfidence,
       janelaAnalise: analysisWindow,
+      pontuacaoAtual: lastScore,
+      diario: journalSummary,
       confirmacaoIA: { ativa: aiConfirm, confiancaMinima: aiMinConfidence, ultimoVeredito: lastAiVerdict },
       gestaoRisco: risk,
+      pausaAte: pausedUntil,
       modoContrato: contractMode,
       contrato: contractCfg,
       metaDiaria: { lucroDoDia: stats.dailyPnl, meta: risk.dailyProfitGoal, perdaMaximaDia: risk.dailyLossLimit },
       dentroDoHorario: inSchedule,
+      dadosDefasados: ticksStale,
       estatisticas: stats,
       sinalAtual: lastSignal,
+      ultimasDecisoes: decisionLog.slice(0, 5).map((d) => ({ tipo: d.kind, motivo: d.reason })),
       ultimasOperacoes: trades.slice(0, 15).map((t) => ({ tipo: t.type, investido: t.stake, lp: t.pnl, estado: t.status })),
       mercado: summarizeTicks(ticksRef.current, 30),
     }),
@@ -791,7 +1291,9 @@ export function useVictoriaBot() {
       account,
       balances,
       running,
+      botStatus,
       symbol,
+      operationMode,
       strategy,
       minConfidence,
       analysisWindow,
@@ -799,12 +1301,15 @@ export function useVictoriaBot() {
       aiMinConfidence,
       lastAiVerdict,
       risk,
+      pausedUntil,
       contractMode,
       contractCfg,
       stats,
       lastSignal,
+      decisionLog,
       trades,
       inSchedule,
+      ticksStale,
     ],
   );
 
@@ -827,8 +1332,12 @@ export function useVictoriaBot() {
     symbol,
     setSymbol,
     ticks,
+    lastTickAt,
+    ticksStale,
     strategy,
     setStrategy,
+    operationMode,
+    setOperationMode,
     minConfidence,
     setMinConfidence,
     analysisWindow,
@@ -842,6 +1351,9 @@ export function useVictoriaBot() {
     inSchedule,
     running,
     busy,
+    botStatus,
+    decisionLog,
+    pausedUntil,
     startBot,
     stopBot: () => stopBot("Bot parado."),
     killSwitch,
@@ -856,6 +1368,9 @@ export function useVictoriaBot() {
     setAiMinConfidence,
     lastAiVerdict,
     aiThinking,
+    lastScore,
+    journal,
+    journalSummary,
     getAiContext,
   };
 }

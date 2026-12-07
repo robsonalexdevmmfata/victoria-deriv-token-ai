@@ -3,6 +3,7 @@ import { LogOut, Plug, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ThemeToggle } from "@/components/victoria/ThemeToggle";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -33,6 +34,7 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <ThemeToggle />
           <StatusPill status={bot.status} ping={bot.ping} mode={bot.mode} />
           <BalancePill
             label="Saldo Demo"
@@ -83,7 +85,7 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
                 disabled={locked}
                 onClick={() => bot.changeEnv(e)}
                 className={cn(
-                  "rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50",
+                  "rounded-md px-3 py-1.5 text-xs font-semibold transition-colors active:scale-[0.98] disabled:opacity-50",
                   bot.env === e
                     ? e === "demo"
                       ? "bg-primary text-primary-foreground"
@@ -103,7 +105,7 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
               <LogOut /> Sair
             </Button>
           ) : (
-            <Button onClick={bot.connectAccount} disabled={locked}>
+            <Button onClick={bot.connectAccount} disabled={locked} className="active:scale-[0.98]">
               <Plug /> {bot.authBusy ? "A ligar…" : "Ligar conta"}
             </Button>
           )}

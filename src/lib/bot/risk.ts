@@ -3,10 +3,14 @@ export interface RiskConfig {
   takeProfit: number;
   stopLoss: number;
   maxConsecutiveLosses: number;
+  /** Minutos de pausa após atingir o limite de perdas seguidas (retoma sozinho). */
+  lossCooldownMinutes?: number;
   martingaleEnabled: boolean;
   martingaleMultiplier: number;
   /** Entrada máxima por operação (teto do Martingale). */
   maxStake?: number;
+  /** Nº máximo de operações simultâneas (1 por padrão no MULT). */
+  maxOpenTrades?: number;
   /** Meta diária de lucro em USD — o bot para o dia ao atingir. */
   dailyProfitGoal?: number;
   /** Perda máxima do dia em USD — o bot para o dia ao atingir. */
@@ -24,9 +28,13 @@ export const DEFAULT_RISK: RiskConfig = {
   takeProfit: 10,
   stopLoss: 10,
   maxConsecutiveLosses: 3,
+  lossCooldownMinutes: 10,
+  // Martingale DESLIGADO por padrão: aumentar a entrada após perder é a
+  // forma mais rápida de perder a conta. Só ative se compreender o risco.
   martingaleEnabled: false,
   martingaleMultiplier: 2,
   maxStake: 10,
+  maxOpenTrades: 1,
   dailyProfitGoal: 10,
   dailyLossLimit: 10,
   scheduleEnabled: false,
@@ -98,6 +106,8 @@ export function validateStart(input: StartCheckInput): string[] {
   if (risk.dailyLossLimit != null && !(risk.dailyLossLimit > 0))
     errors.push("A perda máxima do dia tem de ser maior que zero.");
   if (!(risk.maxConsecutiveLosses >= 1)) errors.push("O limite de perdas consecutivas tem de ser pelo menos 1.");
+  if (risk.lossCooldownMinutes != null && !(risk.lossCooldownMinutes >= 1))
+    errors.push("A pausa após perdas tem de ser pelo menos 1 minuto.");
   if (risk.martingaleEnabled && !(risk.martingaleMultiplier > 1))
     errors.push("O multiplicador Martingale tem de ser maior que 1.");
   if (risk.scheduleEnabled) {
@@ -121,22 +131,41 @@ export function nextStake(risk: RiskConfig, lastStake: number | null, lastWasLos
   return round2(stake);
 }
 
-export type StopReason =
-  | "take_profit"
-  | "stop_loss"
-  | "consecutive_losses"
-  | "stake_exceeds_stop_loss"
-  | "daily_profit_goal"
-  | "daily_loss_limit";
+export type StopReason = "take_profit" | "stop_loss" | "stake_exceeds_stop_loss" | "daily_profit_goal" | "daily_loss_limit";
 
 /** Decide whether the session must stop before placing the next trade. */
 export function stopReason(risk: RiskConfig, stats: SessionStats, upcomingStake: number): StopReason | null {
   if (stats.totalPnl >= risk.takeProfit) return "take_profit";
   if (stats.totalPnl <= -risk.stopLoss) return "stop_loss";
-  if (stats.consecutiveLosses >= risk.maxConsecutiveLosses) return "consecutive_losses";
   // Never risk a stake that could push the session past the stop loss.
   if (stats.totalPnl - upcomingStake < -risk.stopLoss) return "stake_exceeds_stop_loss";
   return null;
+}
+
+/**
+ * Pausa por perdas seguidas (não para a sessão): ao atingir o limite, o bot
+ * faz uma pausa de `lossCooldownMinutes` e retoma sozinho com o contador de
+ * perdas a zero. A trava final continua a ser a perda máxima do dia.
+ */
+export function shouldPauseAfterLosses(consecutiveLosses: number, maxConsecutiveLosses: number): boolean {
+  return consecutiveLosses >= Math.max(1, maxConsecutiveLosses);
+}
+
+/** Instante (ms) em que termina a pausa. */
+export function pauseUntilMs(nowMs: number, cooldownMinutes: number | undefined): number {
+  const minutes = Number.isFinite(cooldownMinutes) && (cooldownMinutes ?? 0) > 0 ? cooldownMinutes! : 10;
+  return nowMs + minutes * 60_000;
+}
+
+/** true enquanto a pausa estiver ativa. */
+export function isPaused(pausedUntilMs: number | null, nowMs: number): boolean {
+  return pausedUntilMs != null && nowMs < pausedUntilMs;
+}
+
+/** true quando ainda cabe uma nova operação (limite de simultâneas). */
+export function canOpenNewTrade(openCount: number, maxOpenTrades: number | undefined): boolean {
+  const max = Number.isFinite(maxOpenTrades) && (maxOpenTrades ?? 0) >= 1 ? maxOpenTrades! : 1;
+  return openCount < max;
 }
 
 /** Decide whether the DAY must stop (meta diária atingida). */
@@ -151,7 +180,6 @@ export function dailyStopReason(risk: RiskConfig, dailyPnl: number): DailyStopRe
 export const STOP_MESSAGES: Record<StopReason | DailyStopReason, string> = {
   take_profit: "Meta de lucro atingida — bot parado.",
   stop_loss: "Limite de perda atingido — bot parado.",
-  consecutive_losses: "Disjuntor: limite de perdas consecutivas atingido — bot parado.",
   stake_exceeds_stop_loss: "A próxima entrada ultrapassaria o Stop Loss — bot parado.",
   daily_profit_goal: "Meta diária de lucro atingida — bot parado para hoje.",
   daily_loss_limit: "Perda máxima do dia atingida — bot parado para hoje.",

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
 export function ControlPanel({ bot }: { bot: VictoriaBot }) {
@@ -35,7 +36,7 @@ export function ControlPanel({ bot }: { bot: VictoriaBot }) {
           <Button
             variant="success"
             size="lg"
-            className="h-16 text-base font-bold tracking-wide shadow-glow-success"
+            className="h-16 text-base font-bold tracking-wide shadow-glow-success active:scale-[0.98]"
             onClick={onStart}
             disabled={bot.running}
           >
@@ -44,7 +45,7 @@ export function ControlPanel({ bot }: { bot: VictoriaBot }) {
           <Button
             variant="destructive"
             size="lg"
-            className="h-16 text-base font-bold tracking-wide shadow-glow-destructive"
+            className="h-16 text-base font-bold tracking-wide shadow-glow-destructive active:scale-[0.98]"
             onClick={bot.stopBot}
             disabled={!bot.running}
           >
@@ -54,7 +55,7 @@ export function ControlPanel({ bot }: { bot: VictoriaBot }) {
 
         <Button
           variant="outline"
-          className="w-full border-destructive/60 text-destructive hover:bg-destructive hover:text-destructive-foreground"
+          className="w-full border-destructive/60 text-destructive hover:bg-destructive hover:text-destructive-foreground active:scale-[0.99]"
           onClick={bot.killSwitch}
         >
           <OctagonX /> Botão de emergência (Kill-Switch)
@@ -62,8 +63,19 @@ export function ControlPanel({ bot }: { bot: VictoriaBot }) {
 
         <div className="flex items-center justify-between rounded-lg bg-background/50 px-3 py-2 text-xs">
           <span className="text-muted-foreground">Estado do robô</span>
-          <span className={bot.running ? "font-semibold text-success" : "font-semibold text-muted-foreground"}>
-            {bot.running ? (bot.busy ? "Em operação…" : "À procura de sinal") : "Parado"}
+          <span
+            className={cn(
+              "font-semibold",
+              bot.botStatus === "Em operação…" || bot.botStatus === "IA a analisar…"
+                ? "text-success"
+                : bot.botStatus === "Em pausa (cooldown)" ||
+                    bot.botStatus === "Fora do horário" ||
+                    bot.botStatus === "Dados defasados"
+                  ? "text-warning"
+                  : "text-muted-foreground",
+            )}
+          >
+            {bot.botStatus}
           </span>
         </div>
 

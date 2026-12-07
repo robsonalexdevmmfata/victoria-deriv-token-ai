@@ -2,13 +2,14 @@ import type { ContractType } from "@/lib/deriv/types";
 import type { ContractMode } from "./contracts";
 import { lastDigit } from "./digits";
 
-export type StrategyId = "bollinger" | "even_odd" | "momentum" | "accumulator";
+export type StrategyId = "bollinger" | "even_odd" | "momentum" | "accumulator" | "ai";
 
 export const STRATEGIES: { id: StrategyId; name: string; description: string }[] = [
   {
     id: "bollinger",
     name: "Reversão à Média (Rompimento de Bollinger)",
-    description: "Quando o preço fecha fora das bandas (2σ), aposta no regresso à média. RISE/FALL · ticks.",
+    description:
+      "Quando o preço fecha fora das bandas (2σ), aposta no regresso à média — só com confirmação na janela longa (30 ticks) e sem tendência forte. RISE/FALL · ticks.",
   },
   {
     id: "even_odd",
@@ -18,22 +19,33 @@ export const STRATEGIES: { id: StrategyId; name: string; description: string }[]
   {
     id: "momentum",
     name: "Tendência / Momentum (Ticks Consecutivos)",
-    description: "Após 3+ ticks seguidos na mesma direção, segue a tendência. RISE/FALL · ticks.",
+    description:
+      "Após 3+ ticks seguidos na mesma direção, segue a tendência — só com confirmação na janela longa e fora de mercado lateral. RISE/FALL · ticks.",
   },
   {
     id: "accumulator",
     name: "Faixa Estreita (Acumulador)",
     description:
-      "Entra quando o preço está parado numa faixa estreita e a volatilidade está a acalmar — ideal para o ACCU crescer tick a tick. ACUMULADOR · sem vencimento.",
+      "Entra quando o preço está parado numa faixa estreita e a volatilidade está a acalmar — ideal para o ACCU crescer tick a tick. ACUMULADOR · faixa de preço, sem ticks.",
+  },
+  {
+    id: "ai",
+    name: "Motor Inteligente (Pontuação + IA)",
+    description:
+      "Pontuação com Bollinger, EMA 9/21, RSI 14, ATR e momentum; a IA (Groq) faz a segunda validação. Sem contagem de ticks — a entrada é pontuação + IA. MULTIPLICADOR · sem vencimento.",
   },
 ];
 
-/** Estratégias compatíveis com cada modo de contrato. */
+/**
+ * Estratégias compatíveis com cada modo de contrato. Cada modo tem a sua
+ * própria lógica de sinal — sem vazamento entre modos: o Multiplicador só
+ * usa a IA, o Acumulador só usa faixa de preço, o Dígito só usa dígitos.
+ */
 export const STRATEGIES_BY_MODE: Record<ContractMode, StrategyId[]> = {
   rise_fall: ["bollinger", "momentum"],
   digit: ["even_odd"],
   accumulator: ["accumulator"],
-  multiplier: ["bollinger", "momentum"],
+  multiplier: ["ai"],
 };
 
 export interface Signal {
@@ -164,24 +176,91 @@ export function accumulator(points: PricePoint[]): Signal {
   };
 }
 
-/** Run the selected strategy on the last `window` ticks. */
+/** z-score do último preço face à média/desvio da série (0 sem variação). */
+export function zScore(prices: number[]): number {
+  if (prices.length < 2) return 0;
+  const mean = prices.reduce((a, b) => a + b, 0) / prices.length;
+  const sd = Math.sqrt(prices.reduce((a, b) => a + (b - mean) ** 2, 0) / prices.length);
+  if (sd === 0) return 0;
+  return (prices[prices.length - 1]! - mean) / sd;
+}
+
+/** % de ticks a subir na série (0–1; 0.5 sem direção). */
+export function upShareOf(prices: number[]): number {
+  let ups = 0;
+  let moves = 0;
+  for (let i = 1; i < prices.length; i++) {
+    const d = Math.sign(prices[i]! - prices[i - 1]!);
+    if (d !== 0) moves++;
+    if (d > 0) ups++;
+  }
+  return moves ? ups / moves : 0.5;
+}
+
+/**
+ * Corre a estratégia selecionada. Cada estratégia usa o seu próprio
+ * lookback — a janela de análise do utilizador (1–10 ticks) só manda em
+ * Bollinger/Momentum, e nunca abaixo do mínimo de cada uma:
+ * - Bollinger: janela curta (mín. 10) + confirmação na janela longa (30).
+ * - Momentum: janela curta (mín. 5) + confirmação na janela longa (20).
+ * - Dígito: janela curta (mín. 10 dígitos).
+ * - Acumulador: lookback fixo de 30 ticks (faixa de preço) — a janela de
+ *   análise é ignorada (antes, com janela 1–10, o Acumulador nunca entrava,
+ *   porque precisa de 20+ pontos).
+ * - IA: não há sinal por ticks — a IA decide (ver use-victoria-bot).
+ */
 export function analyze(
   strategy: StrategyId,
   points: PricePoint[],
   window: number,
   tickDuration = 5,
 ): Signal {
-  const slice = points.slice(-window);
-  const prices = slice.map((p) => p.quote);
+  const prices = points.map((p) => p.quote);
   switch (strategy) {
-    case "bollinger":
-      return bollinger(prices, tickDuration);
+    case "bollinger": {
+      const short = bollinger(prices.slice(-Math.max(window, 10)), tickDuration);
+      if (!short.contractType) return short;
+      // Confirmação na janela longa: o desvio tem de existir também em 30 ticks.
+      const longZ = zScore(prices.slice(-30));
+      const above = short.contractType === "PUT"; // PUT = preço acima da banda
+      const confirms = above ? longZ >= 1.5 : longZ <= -1.5;
+      if (!confirms) {
+        return {
+          contractType: null,
+          confidence: short.confidence,
+          reason: `Sem confirmação na janela longa (z=${longZ.toFixed(2)})`,
+          duration: short.duration,
+        };
+      }
+      return { ...short, reason: `${short.reason} · confirmado na janela longa (z=${longZ.toFixed(2)})` };
+    }
     case "even_odd":
-      return evenOdd(slice);
-    case "momentum":
-      return momentum(prices, tickDuration);
+      return evenOdd(points.slice(-Math.max(window, 10)));
+    case "momentum": {
+      const sig = momentum(prices.slice(-Math.max(window, 5)), tickDuration);
+      if (!sig.contractType) return sig;
+      // Confirmação na janela longa: a tendência tem de existir também em 20 ticks.
+      const longUp = upShareOf(prices.slice(-20));
+      const agrees = sig.contractType === "CALL" ? longUp >= 0.55 : longUp <= 0.45;
+      if (!agrees) {
+        return {
+          contractType: null,
+          confidence: sig.confidence,
+          reason: `Janela longa não confirma a tendência (${Math.round(longUp * 100)}% a subir em 20 ticks)`,
+          duration: sig.duration,
+        };
+      }
+      return { ...sig, reason: `${sig.reason} · confirmado na janela longa` };
+    }
     case "accumulator":
-      return accumulator(slice);
+      return accumulator(points.slice(-30));
+    case "ai":
+      return {
+        contractType: null,
+        confidence: 0,
+        reason: "A IA (Groq) decide as entradas neste modo",
+        duration: 0,
+      };
   }
 }
 

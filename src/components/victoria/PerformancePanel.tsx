@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { contractLabel } from "@/lib/bot/strategies";
+import { CLOSE_REASON_LABELS } from "@/lib/bot/guardian";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -63,14 +64,17 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                 <TableHead className="text-right">Saída</TableHead>
                 <TableHead className="text-right">Investido</TableHead>
                 <TableHead className="text-right">Payout máx.</TableHead>
+                <TableHead className="text-right">Melhor lucro</TableHead>
                 <TableHead className="text-right">L/P</TableHead>
                 <TableHead>Resultado</TableHead>
+                <TableHead>Motivo da entrada</TableHead>
+                <TableHead>Fecho</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {bot.trades.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-10 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={13} className="py-10 text-center text-sm text-muted-foreground">
                     Ainda sem operações. Ligue a conta e inicie o bot.
                   </TableCell>
                 </TableRow>
@@ -85,13 +89,16 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                     <TableCell className="text-right">{fmt(t.exit, pip)}</TableCell>
                     <TableCell className="text-right">{t.stake.toFixed(2)}</TableCell>
                     <TableCell className="text-right">{t.maxPayout == null ? "—" : t.maxPayout.toFixed(2)}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {t.peakProfit > 0 ? `+${t.peakProfit.toFixed(3)}` : "—"}
+                    </TableCell>
                     <TableCell
                       className={cn(
                         "text-right font-semibold",
                         t.pnl == null ? "" : t.pnl > 0 ? "text-success" : t.pnl < 0 ? "text-destructive" : "",
                       )}
                     >
-                      {t.pnl == null ? "—" : `${t.pnl > 0 ? "+" : ""}${t.pnl.toFixed(2)}`}
+                      {t.pnl == null ? "—" : `${t.pnl > 0 ? "+" : ""}${t.pnl.toFixed(3)}`}
                     </TableCell>
                     <TableCell>
                       <Badge
@@ -107,6 +114,12 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                       {t.soldEarly && (
                         <span className="ml-1 text-[10px] text-muted-foreground">venda antecipada</span>
                       )}
+                    </TableCell>
+                    <TableCell className="max-w-44 truncate text-muted-foreground" title={t.entryReason ?? ""}>
+                      {t.entryReason ?? "—"}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {t.closeReason ? CLOSE_REASON_LABELS[t.closeReason] : "—"}
                     </TableCell>
                   </TableRow>
                 ))
