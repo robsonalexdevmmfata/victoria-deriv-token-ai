@@ -27,7 +27,7 @@ export function MarketPanel({ bot }: { bot: VictoriaBot }) {
           <p className="text-xs text-muted-foreground">Últimos {view.length} ticks</p>
         </div>
         <Select value={bot.symbol} onValueChange={bot.setSymbol} disabled={bot.running}>
-          <SelectTrigger className="w-[240px]" aria-label="Ativo">
+          <SelectTrigger className="w-full sm:w-[240px]" aria-label="Ativo">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

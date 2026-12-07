@@ -14,8 +14,8 @@ export function DigitPanel({ bot }: { bot: VictoriaBot }) {
 
   return (
     <Card className="bg-card/80">
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <div>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+        <div className="min-w-0">
           <CardTitle className="text-base">Análise do último dígito</CardTitle>
           <p className="text-xs text-muted-foreground">Frequência nos últimos {digits.length} ticks</p>
         </div>
@@ -25,7 +25,7 @@ export function DigitPanel({ bot }: { bot: VictoriaBot }) {
         </div>
       </CardHeader>
       <CardContent>
-        <div className="grid h-40 grid-cols-10 items-end gap-1.5">
+        <div className="grid h-40 grid-cols-10 items-end gap-1 sm:gap-1.5">
           {freq.map((f, d) => (
             <div key={d} className="flex h-full flex-col items-center justify-end gap-1">
               <span className="tabular text-[10px] text-muted-foreground">{f.toFixed(0)}%</span>
@@ -38,7 +38,7 @@ export function DigitPanel({ bot }: { bot: VictoriaBot }) {
               />
               <span
                 className={cn(
-                  "tabular grid size-6 place-items-center rounded-md text-xs font-bold",
+                  "tabular grid size-5 place-items-center rounded-md text-xs font-bold sm:size-6",
                   d === current ? "bg-primary text-primary-foreground" : "text-muted-foreground",
                 )}
               >

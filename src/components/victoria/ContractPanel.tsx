@@ -22,8 +22,10 @@ export function ContractPanel(props: {
   onChange: (c: ContractConfig) => void;
   running: boolean;
   strategy: StrategyId;
+  /** Multiplicadores válidos do símbolo atual (lista da Deriv; fallback estático). */
+  multipliers?: readonly number[];
 }) {
-  const { mode, onModeChange, cfg, onChange, running, strategy } = props;
+  const { mode, onModeChange, cfg, onChange, running, strategy, multipliers = MULTIPLIERS } = props;
   const disabled = running;
 
   const set = (patch: Partial<ContractConfig>) => onChange({ ...cfg, ...patch });
@@ -31,7 +33,7 @@ export function ContractPanel(props: {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center justify-between">
+        <CardTitle className="flex flex-wrap items-center justify-between gap-2">
           Tipo de Contrato
           <Badge variant="secondary">{contractModeLabel(mode)}</Badge>
         </CardTitle>
@@ -110,14 +112,14 @@ export function ContractPanel(props: {
               <Slider
                 id="multiplier"
                 min={0}
-                max={MULTIPLIERS.length - 1}
+                max={multipliers.length - 1}
                 step={1}
-                value={[Math.max(0, MULTIPLIERS.indexOf(cfg.multiplier))]}
-                onValueChange={(v) => set({ multiplier: MULTIPLIERS[v[0] ?? 0] ?? 100 })}
+                value={[Math.max(0, multipliers.indexOf(cfg.multiplier))]}
+                onValueChange={(v) => set({ multiplier: multipliers[v[0] ?? 0] ?? multipliers[multipliers.length - 1] ?? 400 })}
                 disabled={disabled}
               />
               <div className="flex justify-between text-xs text-muted-foreground">
-                {MULTIPLIERS.map((m) => (
+                {multipliers.map((m) => (
                   <span key={m}>×{m}</span>
                 ))}
               </div>
@@ -128,12 +130,13 @@ export function ContractPanel(props: {
                 <input
                   id="multTakeProfit"
                   type="number"
+                  inputMode="decimal"
                   min={0.001}
                   step={0.001}
                   value={cfg.multTakeProfit}
                   onChange={(e) => set({ multTakeProfit: Number(e.target.value) || 0.003 })}
                   disabled={disabled}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                 />
                 <p className="text-xs text-muted-foreground">
                   Vende quando o lucro atingir este valor. Padrão 0,003 (0,3 centavos).
@@ -144,12 +147,13 @@ export function ContractPanel(props: {
                 <input
                   id="multStopLoss"
                   type="number"
+                  inputMode="decimal"
                   min={0.01}
                   step={0.05}
                   value={cfg.multStopLoss}
                   onChange={(e) => set({ multStopLoss: Number(e.target.value) || 0.5 })}
                   disabled={disabled}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                 />
                 <p className="text-xs text-muted-foreground">Vende quando a perda atingir este valor.</p>
               </div>
@@ -161,7 +165,7 @@ export function ContractPanel(props: {
                 value={cfg.cancellation ?? ""}
                 onChange={(e) => set({ cancellation: (e.target.value || null) as ContractConfig["cancellation"] })}
                 disabled={disabled}
-                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
               >
                 {CANCELLATION_OPTIONS.map((o) => (
                   <option key={o.value ?? "none"} value={o.value ?? ""}>
@@ -202,12 +206,13 @@ export function ContractPanel(props: {
                     <input
                       id="multTrailingTrigger"
                       type="number"
+                      inputMode="decimal"
                       min={0.001}
                       step={0.001}
                       value={cfg.multTrailingTrigger}
                       onChange={(e) => set({ multTrailingTrigger: Number(e.target.value) || 0.003 })}
                       disabled={disabled}
-                      className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                      className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -215,12 +220,13 @@ export function ContractPanel(props: {
                     <input
                       id="multTrailingGiveback"
                       type="number"
+                      inputMode="decimal"
                       min={0.001}
                       step={0.001}
                       value={cfg.multTrailingGiveback}
                       onChange={(e) => set({ multTrailingGiveback: Number(e.target.value) || 0.001 })}
                       disabled={disabled}
-                      className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                      className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                     />
                   </div>
                 </div>
@@ -263,12 +269,13 @@ export function ContractPanel(props: {
               <input
                 id="accuTakeProfit"
                 type="number"
+                inputMode="decimal"
                 min={0.01}
                 step={0.1}
                 value={cfg.accuTakeProfit}
                 onChange={(e) => set({ accuTakeProfit: Number(e.target.value) || 1 })}
                 disabled={disabled}
-                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
               />
               <p className="text-xs text-muted-foreground">
                 O bot vende quando o lucro acumulado atingir este valor. Se a faixa romper antes, perde-se o

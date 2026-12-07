@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildProposalParams,
+  clampMultiplier,
   clampTickDuration,
   DEFAULT_CONTRACT_CONFIG,
+  DEFAULT_MULTIPLIER,
   MIN_LIMIT_TAKE_PROFIT,
+  MULTIPLIERS,
+  multipliersForSymbol,
   shouldEarlySell,
 } from "./contracts";
 import { digitFrequency, lastDigit } from "./digits";
@@ -190,7 +194,7 @@ describe("contract proposals", () => {
     // antecipada do próprio bot (mecanismo principal para este alvo).
     expect(up).toMatchObject({
       contract_type: "MULTUP",
-      multiplier: 500,
+      multiplier: 400,
       duration_unit: "s",
       limit_order: { stop_loss: 0.5 },
     });
@@ -225,12 +229,58 @@ describe("contract proposals", () => {
     });
     expect(p.cancellation).toBe("5m");
   });
+  it("multiplier list is per symbol (R_100 goes only to x400)", () => {
+    // `multiplier_range` do MULTUP devolvido pelo contracts_for da Deriv.
+    expect(multipliersForSymbol("R_100")).toEqual([40, 100, 200, 300, 400]);
+    expect(multipliersForSymbol("1HZ100V")).toEqual([40, 100, 200, 300, 400]);
+    expect(multipliersForSymbol("R_10")).toEqual([400, 1000, 2000, 3000, 4000]);
+    expect(multipliersForSymbol("R_75")).toEqual([50, 100, 200, 300, 500]);
+    expect(multipliersForSymbol("DESCONHECIDO")).toEqual([...MULTIPLIERS]);
+    expect(DEFAULT_MULTIPLIER).toBe(400);
+    expect(DEFAULT_CONTRACT_CONFIG.multiplier).toBe(400);
+  });
+  it("clampMultiplier never leaves the valid list", () => {
+    const r100 = multipliersForSymbol("R_100");
+    expect(clampMultiplier(500, r100)).toBe(400); // x500 não existe no R_100
+    expect(clampMultiplier(1000, r100)).toBe(400);
+    expect(clampMultiplier(250, r100)).toBe(200); // maior válido ≤ 250
+    expect(clampMultiplier(50, r100)).toBe(40);
+    expect(clampMultiplier(400, r100)).toBe(400);
+    expect(clampMultiplier(Number.NaN, r100)).toBe(400);
+    expect(clampMultiplier(100, multipliersForSymbol("R_10"))).toBe(400); // menor válido
+  });
+  it("multiplier proposal clamps an out-of-list value for the symbol", () => {
+    // Uma configuração antiga com x500 (ou x1000) no R_100 chega à Deriv
+    // já corrigida para x400 — a ordem nunca é rejeitada por isso.
+    const p = buildProposalParams({
+      ...base,
+      mode: "multiplier",
+      direction: "CALL",
+      contract: { ...DEFAULT_CONTRACT_CONFIG, multiplier: 500 },
+    });
+    expect(p.multiplier).toBe(400);
+    const big = buildProposalParams({
+      ...base,
+      mode: "multiplier",
+      direction: "CALL",
+      contract: { ...DEFAULT_CONTRACT_CONFIG, multiplier: 1000 },
+    });
+    expect(big.multiplier).toBe(400);
+    const r75 = buildProposalParams({
+      ...base,
+      mode: "multiplier",
+      direction: "CALL",
+      symbol: "R_75",
+      contract: { ...DEFAULT_CONTRACT_CONFIG, multiplier: 1000 },
+    });
+    expect(r75.multiplier).toBe(500);
+  });
 });
 
 describe("early sell (multiplier / accumulator)", () => {
   it("sells when profit reaches the take profit of 0,003", () => {
     expect(shouldEarlySell(0.003, 0.003, 0.5, true)).toBe(true);
-    expect(shouldEarlySell(0.01, 0.003, 0.5, true)).toBe(true); // 1 tick favorável a x500 ≈ +0,01
+    expect(shouldEarlySell(0.01, 0.003, 0.5, true)).toBe(true); // 1 tick favorável a x400 ≈ +0,01
   });
   it("holds just below the 0,003 target", () => {
     expect(shouldEarlySell(0.001, 0.003, 0.5, true)).toBe(false);

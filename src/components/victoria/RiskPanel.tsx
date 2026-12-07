@@ -33,12 +33,13 @@ export function RiskPanel(props: {
             <input
               id="stake"
               type="number"
+              inputMode="decimal"
               min={1}
               step={0.5}
               value={risk.stake}
               onChange={(e) => set({ stake: Number(e.target.value) || 1 })}
               disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
             />
             <p className="text-xs text-muted-foreground">Mínimo 1 USD.</p>
           </div>
@@ -47,12 +48,13 @@ export function RiskPanel(props: {
             <input
               id="maxStake"
               type="number"
+              inputMode="decimal"
               min={1}
               step={0.5}
               value={risk.maxStake ?? ""}
               onChange={(e) => (e.target.value === "" ? clear("maxStake") : set({ maxStake: Number(e.target.value) }))}
               disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
             />
             <p className="text-xs text-muted-foreground">Teto do Martingale.</p>
           </div>
@@ -61,12 +63,13 @@ export function RiskPanel(props: {
             <input
               id="takeProfit"
               type="number"
+              inputMode="decimal"
               min={0}
               step={1}
               value={risk.takeProfit}
               onChange={(e) => set({ takeProfit: Number(e.target.value) || 0 })}
               disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
             />
           </div>
           <div className="space-y-1.5">
@@ -74,12 +77,13 @@ export function RiskPanel(props: {
             <input
               id="stopLoss"
               type="number"
+              inputMode="decimal"
               min={0}
               step={1}
               value={risk.stopLoss}
               onChange={(e) => set({ stopLoss: Number(e.target.value) || 0 })}
               disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
             />
           </div>
           <div className="space-y-1.5">
@@ -87,6 +91,7 @@ export function RiskPanel(props: {
             <input
               id="dailyProfitGoal"
               type="number"
+              inputMode="decimal"
               min={0}
               step={1}
               value={risk.dailyProfitGoal ?? ""}
@@ -94,7 +99,7 @@ export function RiskPanel(props: {
                 e.target.value === "" ? clear("dailyProfitGoal") : set({ dailyProfitGoal: Number(e.target.value) })
               }
               disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
             />
             <p className="text-xs text-muted-foreground">O bot para o dia ao atingir. Vazio = sem meta.</p>
           </div>
@@ -103,6 +108,7 @@ export function RiskPanel(props: {
             <input
               id="dailyLossLimit"
               type="number"
+              inputMode="decimal"
               min={0}
               step={1}
               value={risk.dailyLossLimit ?? ""}
@@ -110,7 +116,7 @@ export function RiskPanel(props: {
                 e.target.value === "" ? clear("dailyLossLimit") : set({ dailyLossLimit: Number(e.target.value) })
               }
               disabled={running}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+              className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
             />
             <p className="text-xs text-muted-foreground">O bot para o dia ao atingir. Vazio = sem limite.</p>
           </div>
@@ -126,12 +132,13 @@ export function RiskPanel(props: {
           <input
             id="maxLosses"
             type="number"
+            inputMode="numeric"
             min={1}
             max={10}
             value={risk.maxConsecutiveLosses}
             onChange={(e) => set({ maxConsecutiveLosses: Number(e.target.value) || 3 })}
             disabled={running}
-            className="h-9 w-20 rounded-md border bg-background px-3 text-sm text-center"
+            className="h-11 w-20 shrink-0 rounded-md border bg-background px-3 text-base text-center sm:h-9 sm:text-sm"
           />
         </div>
 
@@ -143,12 +150,13 @@ export function RiskPanel(props: {
           <input
             id="lossCooldown"
             type="number"
+            inputMode="numeric"
             min={1}
             max={60}
             value={risk.lossCooldownMinutes ?? 10}
             onChange={(e) => set({ lossCooldownMinutes: Number(e.target.value) || 10 })}
             disabled={running}
-            className="h-9 w-20 rounded-md border bg-background px-3 text-sm text-center"
+            className="h-11 w-20 shrink-0 rounded-md border bg-background px-3 text-base text-center sm:h-9 sm:text-sm"
           />
         </div>
 
@@ -173,13 +181,14 @@ export function RiskPanel(props: {
               <input
                 id="martingaleMult"
                 type="number"
+                inputMode="decimal"
                 min={1.1}
                 max={5}
                 step={0.1}
                 value={risk.martingaleMultiplier}
                 onChange={(e) => set({ martingaleMultiplier: Number(e.target.value) || 2 })}
                 disabled={running}
-                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
               />
             </div>
           </div>
@@ -203,7 +212,7 @@ export function RiskPanel(props: {
                   value={risk.scheduleStart ?? "09:00"}
                   onChange={(e) => set({ scheduleStart: e.target.value })}
                   disabled={running}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                 />
               </div>
               <div className="space-y-1.5">
@@ -214,7 +223,7 @@ export function RiskPanel(props: {
                   value={risk.scheduleEnd ?? "17:00"}
                   onChange={(e) => set({ scheduleEnd: e.target.value })}
                   disabled={running}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                 />
               </div>
               <p className="col-span-2 text-xs text-muted-foreground">

@@ -7,6 +7,14 @@
  *   (R_10, R_25, R_50, R_75, R_100, 1HZ10V, 1HZ25V, 1HZ50V, 1HZ75V, 1HZ100V).
  *   ACCU, MULTUP e MULTDOWN estão disponíveis nos mesmos símbolos e NÃO têm
  *   duração (contratos abertos até fechar: take profit, stop loss ou venda).
+ * - Multiplicadores (`multiplier_range` do MULTUP/MULTDOWN, verificado ao vivo
+ *   em 2026-12-07 via `contracts_for`, sem autenticação):
+ *   R_10 / 1HZ10V: 400–4000 · R_25 / 1HZ25V: 160–1600 · R_50 / 1HZ50V: 80–800 ·
+ *   R_75 / 1HZ75V: 50–500 · R_100 / 1HZ100V: 40–400. O limite varia por
+ *   símbolo — o Volatility 100, que o bot opera por padrão, vai só até x400.
+ *   O app usa a lista devolvida pela Deriv para o símbolo selecionado, com a
+ *   lista estática abaixo como fallback, e nunca envia um multiplicador fora
+ *   da lista válida (o `buildProposalParams` trava o valor).
  * - developers.deriv.com (schemas proposal/sell/contract_update):
  *   ACCU usa `growth_rate` (0.01–0.05) + `limit_order.take_profit`;
  *   MULTUP/MULTDOWN usam `multiplier`, `limit_order` (take_profit/stop_loss)
@@ -41,7 +49,7 @@ export const CONTRACT_MODES: { id: ContractMode; name: string; description: stri
     id: "multiplier",
     name: "Multiplicador (MULT)",
     description:
-      "Multiplica o movimento do preço (x100–x1000). Vende antecipado quando o lucro atinge a meta. Sem vencimento.",
+      "Multiplica o movimento do preço (até ×400 no Volatility 100; o limite varia por símbolo). Vende antecipado quando o lucro atinge a meta. Sem vencimento.",
   },
 ];
 
@@ -58,8 +66,54 @@ export function clampTickDuration(n: number): number {
 /** Taxas de crescimento do Acumulador: 1%–5% por tick. */
 export const GROWTH_RATES = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
 
-/** Multiplicadores oferecidos no painel (a Deriv permite até x2000). */
-export const MULTIPLIERS = [100, 200, 300, 500, 1000] as const;
+/**
+ * Multiplicadores válidos por símbolo (`multiplier_range` do MULTUP/MULTDOWN
+ * devolvido pelo `contracts_for` da Deriv — verificado ao vivo em 2026-12-07).
+ * O limite máximo varia por símbolo: o Volatility 100 vai só até x400.
+ */
+export const MULTIPLIER_RANGES_BY_SYMBOL: Record<string, readonly number[]> = {
+  R_10: [400, 1000, 2000, 3000, 4000],
+  R_25: [160, 400, 800, 1200, 1600],
+  R_50: [80, 200, 400, 600, 800],
+  R_75: [50, 100, 200, 300, 500],
+  R_100: [40, 100, 200, 300, 400],
+  "1HZ10V": [400, 1000, 2000, 3000, 4000],
+  "1HZ25V": [160, 400, 800, 1200, 1600],
+  "1HZ50V": [80, 200, 400, 600, 800],
+  "1HZ75V": [50, 100, 200, 300, 500],
+  "1HZ100V": [40, 100, 200, 300, 400],
+};
+
+/**
+ * Multiplicadores oferecidos quando o símbolo não está na tabela acima
+ * (fallback). É a lista válida do Volatility 100 (símbolo padrão do bot).
+ */
+export const MULTIPLIERS = [100, 200, 300, 400] as const;
+
+/** Maior multiplicador válido no símbolo padrão (Volatility 100). */
+export const DEFAULT_MULTIPLIER = 400;
+
+/** Lista de multiplicadores válidos para um símbolo (tabela ou fallback). */
+export function multipliersForSymbol(symbol: string): readonly number[] {
+  return MULTIPLIER_RANGES_BY_SYMBOL[symbol] ?? MULTIPLIERS;
+}
+
+/**
+ * Trava um multiplicador na lista válida: o maior valor válido ≤ o pedido;
+ * se nenhum for ≤ o pedido, o menor válido; valor inválido → padrão (400).
+ * O bot nunca envia à Deriv um multiplicador fora da lista válida.
+ */
+export function clampMultiplier(value: number, allowed: readonly number[]): number {
+  if (!Number.isFinite(value)) return DEFAULT_MULTIPLIER;
+  if (allowed.length === 0) return DEFAULT_MULTIPLIER;
+  const sorted = [...allowed].sort((a, b) => a - b);
+  let best = sorted[0]!;
+  for (const m of sorted) {
+    if (m <= value) best = m;
+    else break;
+  }
+  return best;
+}
 
 /** Janelas de cancelamento do Multiplicador (a Deriv devolve o stake se cancelar dentro do prazo). */
 export const CANCELLATION_OPTIONS: { value: string | null; label: string }[] = [
@@ -78,7 +132,7 @@ export interface ContractConfig {
   growthRate: number;
   /** Lucro em USD que fecha o Acumulador (take profit). */
   accuTakeProfit: number;
-  /** Multiplicador (100–1000). */
+  /** Multiplicador (40–4000 conforme o símbolo; R_100: 40–400). */
   multiplier: number;
   /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.003). */
   multTakeProfit: number;
@@ -98,13 +152,14 @@ export interface ContractConfig {
 
 /**
  * Configuração padrão = configuração atual do utilizador (preservada):
- * MULT x500, TP 0,003, SL 0,50, venda antecipada automática.
+ * MULT x400 (máximo válido no Volatility 100), TP 0,003, SL 0,50, venda
+ * antecipada automática.
  */
 export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
   tickDuration: 5,
   growthRate: 0.03,
   accuTakeProfit: 1,
-  multiplier: 500,
+  multiplier: 400,
   multTakeProfit: 0.003,
   multStopLoss: 0.5,
   cancellation: null,
@@ -160,6 +215,11 @@ export function buildProposalParams(args: {
       };
     case "multiplier": {
       const type = args.direction === "CALL" ? "MULTUP" : "MULTDOWN";
+      // O multiplicador é travado na lista válida do símbolo — a Deriv
+      // rejeitaria a ordem com um valor fora da lista (ex.: x500 no R_100,
+      // cujo máximo é x400). Última linha de defesa: mesmo uma configuração
+      // antiga guardada com x500/x1000 chega aqui já corrigida para x400.
+      const multiplier = clampMultiplier(args.contract.multiplier, multipliersForSymbol(args.symbol));
       // Take profit muito pequeno (ex.: 0,003) pode não ser aceite no
       // limit_order nativo — nesse caso só vai o stop loss, e o fecho pelo
       // alvo é feito pela venda antecipada do bot (mecanismo principal).
@@ -169,7 +229,7 @@ export function buildProposalParams(args: {
         ...base,
         contract_type: type,
         duration_unit: "s",
-        multiplier: args.contract.multiplier,
+        multiplier,
         limit_order: {
           ...(takeProfit !== undefined ? { take_profit: takeProfit } : {}),
           stop_loss: args.contract.multStopLoss,

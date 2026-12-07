@@ -9,6 +9,7 @@ import type {
   BuyResponse,
   ConnectionStatus,
   ContractType,
+  ContractsForResponse,
   DerivAccount,
   DerivResponse,
   HistoryResponse,
@@ -18,7 +19,9 @@ import type {
 } from "@/lib/deriv/types";
 import {
   buildProposalParams,
+  clampMultiplier,
   DEFAULT_CONTRACT_CONFIG,
+  multipliersForSymbol,
   shouldEarlySell,
   type ContractConfig,
   type ContractMode,
@@ -168,6 +171,11 @@ export function useVictoriaBot() {
   // --- market
   const [symbol, setSymbolState] = useState("R_100");
   const [ticks, setTicks] = useState<TickPoint[]>([]);
+
+  // --- multiplicadores válidos do símbolo atual (lista da Deriv ou fallback)
+  // O limite varia por símbolo (R_100: até x400); o painel mostra só esta
+  // lista e o bot nunca compra com um multiplicador fora dela.
+  const [multipliers, setMultipliers] = useState<readonly number[]>(() => multipliersForSymbol("R_100"));
 
   // --- modo de operação por confiança (Sniper / Conservador / Agressivo)
   // O modo trava os dois limites de confiança na sua faixa: o slider da
@@ -1022,6 +1030,31 @@ export function useVictoriaBot() {
     sock.fire({ ticks: sym, subscribe: 1 });
   }, []);
 
+  /**
+   * Multiplicadores do símbolo: aplica logo a lista estática verificada
+   * (fallback) e trava o multiplicador configurado nela; depois pergunta à
+   * Deriv (`contracts_for`, público, sem autenticação) a lista real do
+   * símbolo e atualiza o painel — se a Deriv não responder, fica a lista
+   * estática, que já é a lista real verificada para estes símbolos.
+   */
+  const refreshMultipliers = useCallback(async (sock: DerivSocket, sym: string) => {
+    const fallback = multipliersForSymbol(sym);
+    setMultipliers(fallback);
+    setContractCfg((c) => ({ ...c, multiplier: clampMultiplier(c.multiplier, fallback) }));
+    try {
+      const res = await sock.send<ContractsForResponse>({ contracts_for: sym });
+      const mult = res.contracts_for?.available?.find((a) => a.contract_type === "MULTUP");
+      const range = mult?.multiplier_range;
+      if (Array.isArray(range) && range.length > 0) {
+        const list = [...range].sort((a, b) => a - b);
+        setMultipliers(list);
+        setContractCfg((c) => ({ ...c, multiplier: clampMultiplier(c.multiplier, list) }));
+      }
+    } catch {
+      /* sem resposta da Deriv: mantém a lista estática verificada */
+    }
+  }, []);
+
   const openSocket = useCallback(
     (getUrl: () => Promise<string>, nextMode: "public" | "auth") => {
       socketRef.current?.close();
@@ -1033,6 +1066,7 @@ export function useVictoriaBot() {
         onError: (m) => toast.error(m),
         onOpen: () => {
           subscribeMarket(sock, symbolRef.current);
+          void refreshMultipliers(sock, symbolRef.current);
           if (nextMode === "auth") {
             sock.fire({ balance: 1, subscribe: 1 });
             // Re-attach to contracts still open after a reconnect.
@@ -1048,7 +1082,7 @@ export function useVictoriaBot() {
       setMode(nextMode);
       void sock.connect();
     },
-    [onMessage, subscribeMarket],
+    [onMessage, refreshMultipliers, subscribeMarket],
   );
 
   const connectPublic = useCallback(() => {
@@ -1150,13 +1184,19 @@ export function useVictoriaBot() {
       setSymbolState(sym);
       ticksRef.current = [];
       setTicks([]);
+      // A lista de multiplicadores muda com o símbolo: aplica já a lista
+      // estática e trava o multiplicador nela; a lista ao vivo vem a seguir.
+      const allowed = multipliersForSymbol(sym);
+      setMultipliers(allowed);
+      setContractCfg((c) => ({ ...c, multiplier: clampMultiplier(c.multiplier, allowed) }));
       const sock = socketRef.current;
       if (sock?.isOpen) {
         sock.fire({ forget_all: "ticks" });
         subscribeMarket(sock, sym);
+        void refreshMultipliers(sock, sym);
       }
     },
-    [subscribeMarket],
+    [refreshMultipliers, subscribeMarket],
   );
 
   /** Muda o modo de contrato; troca a estratégia para uma compatível quando preciso. */
@@ -1348,6 +1388,7 @@ export function useVictoriaBot() {
     setContractMode,
     contractCfg,
     setContractCfg,
+    multipliers,
     inSchedule,
     running,
     busy,

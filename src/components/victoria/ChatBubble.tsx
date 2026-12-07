@@ -148,7 +148,7 @@ export function ChatBubble({ bot }: { bot: VictoriaBot }) {
                           key={s}
                           type="button"
                           onClick={() => send(s)}
-                          className="rounded-lg border bg-background/60 px-3 py-2 text-left text-sm hover:bg-accent"
+                          className="min-h-11 rounded-lg border bg-background/60 px-3 py-2 text-left text-sm hover:bg-accent"
                         >
                           {s}
                         </button>

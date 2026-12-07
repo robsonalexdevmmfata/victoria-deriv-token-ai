@@ -24,7 +24,7 @@ export function DecisionLog({ bot }: { bot: VictoriaBot }) {
   const tone = STATUS_TONE[bot.botStatus] ?? STATUS_TONE["Parado"];
   return (
     <Card className="bg-card/80">
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="text-base">Estado e decisões</CardTitle>
         <span className={cn("rounded-full border px-3 py-1 text-xs font-bold", tone)}>{bot.botStatus}</span>
       </CardHeader>

@@ -35,7 +35,7 @@ export function ThemeToggle() {
       onClick={toggle}
       aria-label={theme === "dark" ? "Mudar para tema claro" : "Mudar para tema escuro"}
       title={theme === "dark" ? "Tema claro" : "Tema escuro"}
-      className="shrink-0 active:scale-95"
+      className="min-h-11 min-w-11 shrink-0 active:scale-95"
     >
       {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
     </Button>

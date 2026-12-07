@@ -181,11 +181,94 @@
 /*
  * Alvos de toque confortáveis nos sliders (Radix): polegar maior e faixa
  * mais alta, nos dois temas. O Radix marca o polegar com role="slider".
+ * (O override de 26px para ecrãs de toque está na mesma camada, abaixo:
+ * regras !important dentro de uma camada ganham das !important fora dela.)
  */
 @layer components {
   [role="slider"] {
     width: 22px !important;
     height: 22px !important;
+  }
+
+  @media (pointer: coarse) {
+    [role="slider"] {
+      width: 26px !important;
+      height: 26px !important;
+    }
+  }
+}
+
+/*
+ * Responsividade no celular (ecrãs de toque): alvos de toque com pelo menos
+ * 44px, sem zoom automático ao focar um campo (fonte mínima de 16px nos
+ * inputs/selects/textarea) e controlos maiores. Só layout — nenhuma
+ * funcionalidade muda. O Switch tem regra própria (não é um botão normal).
+ */
+@media (pointer: coarse) {
+  button:not([role="switch"]) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  input,
+  select,
+  textarea {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  /* Checkbox nativa: maior que os 13px padrão, sem a altura de 44px. */
+  input[type="checkbox"] {
+    min-height: 0;
+    width: 20px;
+    height: 20px;
+  }
+
+  /* Polegar do slider maior no dedo (a regra vive na camada components,
+   * acima — ver o comentário lá). A área de toque do slider é a faixa
+   * inteira: o polegar é absoluto (não conta para a altura da faixa) e a
+   * pista tem 6px — com 19px de respiro em cima e em baixo, a faixa fica
+   * com 44px de altura (6 + 19 + 19). */
+
+  [data-orientation="horizontal"]:has([role="slider"]) {
+    padding-top: 19px;
+    padding-bottom: 19px;
+  }
+
+  /*
+   * Switch (Radix): área de toque de 44px de altura, com a pista visual
+   * de 28px desenhada num ::before (o botão em si fica transparente). O
+   * polegar tem 22px; quando ligado desloca-se 26px (largura útil 48px
+   * menos o polegar). O Tailwind v4 usa a variável --tw-translate-x, por
+   * isso o override é nela.
+   */
+  [role="switch"] {
+    position: relative !important;
+    height: 44px !important;
+    width: 56px !important;
+    padding: 0 4px !important;
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+  [role="switch"]::before {
+    content: "";
+    position: absolute;
+    inset: 8px 0;
+    border-radius: 9999px;
+    background: var(--input);
+    transition: background-color 0.15s;
+  }
+  [role="switch"][data-state="checked"]::before {
+    background: var(--primary);
+  }
+  [role="switch"] > span {
+    position: relative;
+    z-index: 1;
+    width: 22px !important;
+    height: 22px !important;
+  }
+  [role="switch"][data-state="checked"] > span {
+    --tw-translate-x: 26px !important;
   }
 }
 

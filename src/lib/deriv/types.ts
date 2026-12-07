@@ -130,7 +130,6 @@ export interface SellResponse extends BaseResponse<"sell"> {
     transaction_id: number;
   };
 }
-
 export interface OpenContract {
   contract_id?: number;
   contract_type?: string;
@@ -152,6 +151,19 @@ export interface ProposalOpenContractResponse extends BaseResponse<"proposal_ope
   proposal_open_contract?: OpenContract;
 }
 
+/** Item de contrato devolvido pelo `contracts_for` (ex.: MULTUP com a sua gama de multiplicadores). */
+export interface ContractsForAvailable {
+  contract_type: string;
+  /** Multiplicadores válidos do contrato (só MULTUP/MULTDOWN). */
+  multiplier_range?: number[];
+  [key: string]: unknown;
+}
+
+/** Resposta do `contracts_for`: contratos disponíveis para um símbolo, sem autenticação. */
+export interface ContractsForResponse extends BaseResponse<"contracts_for"> {
+  contracts_for?: { available?: ContractsForAvailable[] };
+}
+
 export type DerivResponse =
   | TickResponse
   | HistoryResponse
@@ -161,6 +173,7 @@ export type DerivResponse =
   | BuyResponse
   | SellResponse
   | ProposalOpenContractResponse
+  | ContractsForResponse
   | BaseResponse<"forget" | "forget_all">;
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "reconnecting";

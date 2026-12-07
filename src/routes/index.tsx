@@ -40,28 +40,60 @@ function Index() {
     <main className="mx-auto max-w-[1440px] space-y-4 p-3 md:p-6">
       <ConnectionHeader bot={bot} />
       <KpiGrid bot={bot} />
-      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
-        <div className="space-y-4">
-          <MarketPanel bot={bot} />
-          <DecisionLog bot={bot} />
-          <OpenPositionPanel bot={bot} />
+      {/*
+        Layout: no desktop, duas colunas (conteúdo + barra lateral de 380px).
+        No celular, as duas colunas viram uma só coluna (display: contents) e
+        cada painel ganha uma ordem pensada para o uso no telemóvel: primeiro
+        o que o utilizador mais precisa — estado do bot e INICIAR/PARAR,
+        operação aberta, decisões e sinal — e só depois a configuração e as
+        tabelas. `min-w-0` impede que um painel largo (ex.: a tabela de
+        operações) estique a coluna para lá da largura do ecrã.
+      */}
+      <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[1fr_380px]">
+        <div className="contents min-w-0 lg:block lg:space-y-4">
+          <div className="order-4">
+            <MarketPanel bot={bot} />
+          </div>
+          <div className="order-3">
+            <DecisionLog bot={bot} />
+          </div>
+          <div className="order-2">
+            <OpenPositionPanel bot={bot} />
+          </div>
           {/* O painel de dígitos só faz sentido no modo Dígito. */}
-          {bot.contractMode === "digit" && <DigitPanel bot={bot} />}
-          <TradesTable bot={bot} />
-          <JournalPanel bot={bot} />
+          {bot.contractMode === "digit" && (
+            <div className="order-8">
+              <DigitPanel bot={bot} />
+            </div>
+          )}
+          <div className="order-9">
+            <TradesTable bot={bot} />
+          </div>
+          <div className="order-10">
+            <JournalPanel bot={bot} />
+          </div>
         </div>
-        <aside className="space-y-4">
-          <ControlPanel bot={bot} />
-          <ContractPanel
-            mode={bot.contractMode}
-            onModeChange={bot.setContractMode}
-            cfg={bot.contractCfg}
-            onChange={bot.setContractCfg}
-            running={bot.running}
-            strategy={bot.strategy}
-          />
-          <StrategyPanel bot={bot} />
-          <RiskPanel risk={bot.risk} onChange={bot.setRisk} running={bot.running} />
+        <aside className="contents min-w-0 lg:block lg:space-y-4">
+          <div className="order-1">
+            <ControlPanel bot={bot} />
+          </div>
+          <div className="order-6">
+            <ContractPanel
+              mode={bot.contractMode}
+              onModeChange={bot.setContractMode}
+              cfg={bot.contractCfg}
+              onChange={bot.setContractCfg}
+              running={bot.running}
+              strategy={bot.strategy}
+              multipliers={bot.multipliers}
+            />
+          </div>
+          <div className="order-5">
+            <StrategyPanel bot={bot} />
+          </div>
+          <div className="order-7">
+            <RiskPanel risk={bot.risk} onChange={bot.setRisk} running={bot.running} />
+          </div>
         </aside>
       </div>
       <p className="pb-4 text-center text-xs text-muted-foreground">
