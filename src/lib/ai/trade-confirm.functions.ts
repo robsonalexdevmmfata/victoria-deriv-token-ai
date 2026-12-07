@@ -3,17 +3,30 @@ import { z } from "zod";
 
 import type { AiVerdict } from "@/lib/bot/ai";
 
-const contract = z.enum(["CALL", "PUT", "DIGITEVEN", "DIGITODD"]);
+const contract = z.enum(["CALL", "PUT", "DIGITEVEN", "DIGITODD", "ACCU", "MULTUP", "MULTDOWN"]);
 
 const inputSchema = z.object({
   symbol: z.string().max(40),
   strategy: z.string().max(40),
+  /** Modo de contrato selecionado no painel (opcional: chamadas antigas sem modo usam rise_fall). */
+  mode: z.enum(["rise_fall", "digit", "accumulator", "multiplier"]).optional().default("rise_fall"),
+  /** Contrato que será realmente comprado (ex.: CALL vira MULTUP no modo Multiplicador). */
+  tradeType: contract.optional(),
   signal: z.object({
     contractType: contract,
     confidence: z.number(),
     reason: z.string().max(200),
     duration: z.number(),
   }),
+  /** Configuração do contrato (TP/SL, multiplicador, growth rate). */
+  contract: z
+    .object({
+      takeProfit: z.number().optional(),
+      stopLoss: z.number().optional(),
+      multiplier: z.number().optional(),
+      growthRate: z.number().optional(),
+    })
+    .optional(),
   market: z.object({
     quotes: z.array(z.number()).max(100),
     ups: z.number(),
@@ -31,7 +44,7 @@ const inputSchema = z.object({
 export type ConfirmTradeInput = z.infer<typeof inputSchema>;
 
 const verdictSchema = z.object({
-  decision: z.enum(["CALL", "PUT", "DIGITEVEN", "DIGITODD", "SKIP"]),
+  decision: z.enum(["CALL", "PUT", "DIGITEVEN", "DIGITODD", "ACCU", "MULTUP", "MULTDOWN", "SKIP"]),
   confidence: z.number(),
   reason: z.string(),
 });
@@ -43,6 +56,11 @@ Recebes um sinal de uma estratégia estatística e os ticks mais recentes. A tua
 - Considera: tendência recente (ups/downs), volatilidade (avgAbsMove), distribuição de dígitos (evenShare, lastDigits),
   sequência de derrotas recentes (consecutiveLosses) e resultados anteriores do mesmo tipo de contrato.
 - Para CALL/PUT a duração é em ticks; para DIGITEVEN/DIGITODD é 1 tick.
+- Para ACCU (Acumulador): não há direção — o contrato ganha enquanto o preço fica dentro da faixa e perde TODO o
+  stake se a faixa romper. Aprova só com volatilidade baixa e faixa estreita; com volatilidade alta, SKIP.
+- Para MULTUP/MULTDOWN (Multiplicador): a direção é a do sinal; o contrato fecha no take profit/stop loss ou por
+  venda antecipada. Considera que as perdas podem chegar rápido ao stop loss — com volatilidade extrema, SKIP.
+- ACCU e MULT não têm vencimento (duration 0).
 - confidence: 0–100, a tua certeza honesta. reason: uma frase curta em português de Portugal.`;
 
 export const confirmTrade = createServerFn({ method: "POST" })

@@ -17,12 +17,22 @@ export interface AiVerdict {
 export const AI_COOLDOWN_MS = 8_000;
 
 /**
- * The robot only buys when the AI picks exactly the same contract as the strategy
- * and is at least as confident as the user's AI minimum. No verdict = no trade.
+ * The robot only buys when the AI picks exactly the same contract as the
+ * trade that will be placed and is at least as confident as the user's AI
+ * minimum. No verdict = no trade.
+ * `tradeType` is the contract that will actually be bought (ex.: a momentum
+ * CALL becomes MULTUP no modo Multiplicador); quando omitido usa o
+ * contractType do sinal.
  */
-export function aiAllows(signal: Signal, verdict: AiVerdict | null, minAiConfidence: number): boolean {
+export function aiAllows(
+  signal: Signal,
+  verdict: AiVerdict | null,
+  minAiConfidence: number,
+  tradeType?: ContractType,
+): boolean {
   if (!signal.contractType || !verdict || verdict.failed) return false;
-  return verdict.decision === signal.contractType && verdict.confidence >= minAiConfidence;
+  const expected = tradeType ?? signal.contractType;
+  return verdict.decision === expected && verdict.confidence >= minAiConfidence;
 }
 
 export function canAskAi(lastRejectedAt: number | null, now: number, cooldownMs = AI_COOLDOWN_MS): boolean {

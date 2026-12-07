@@ -1,0 +1,187 @@
+/**
+ * contracts.ts — Tipos de contrato da Deriv suportados pela Victoria IA.
+ *
+ * Fontes verificadas:
+ * - `contracts_for` na API pública da Deriv (wss://api.derivws.com/trading/v1/options/ws/public):
+ *   CALL/PUT e DIGITEVEN/DIGITODD aceitam 1–10 ticks em TODOS os Volatility
+ *   (R_10, R_25, R_50, R_75, R_100, 1HZ10V, 1HZ25V, 1HZ50V, 1HZ75V, 1HZ100V).
+ *   ACCU, MULTUP e MULTDOWN estão disponíveis nos mesmos símbolos e NÃO têm
+ *   duração (contratos abertos até fechar: take profit, stop loss ou venda).
+ * - developers.deriv.com (schemas proposal/sell/contract_update):
+ *   ACCU usa `growth_rate` (0.01–0.05) + `limit_order.take_profit`;
+ *   MULTUP/MULTDOWN usam `multiplier`, `limit_order` (take_profit/stop_loss)
+ *   e `cancellation` ("5m"…"60m"); `sell` com `price: 0` vende ao mercado.
+ *
+ * ⚠️ Nenhum contrato garante lucro. O Acumulador perde TODO o stake se o preço
+ * sair da faixa; o Multiplicador pode atingir o stop loss em segundos.
+ */
+
+import type { ContractType } from "@/lib/deriv/types";
+
+export type ContractMode = "rise_fall" | "digit" | "accumulator" | "multiplier";
+
+export const CONTRACT_MODES: { id: ContractMode; name: string; description: string }[] = [
+  {
+    id: "rise_fall",
+    name: "Rise / Fall (ticks)",
+    description: "Aposta na subida ou descida do preço. Duração de 1 a 10 ticks em todos os Volatility.",
+  },
+  {
+    id: "digit",
+    name: "Dígito Par / Ímpar",
+    description: "Aposta no último dígito do preço. Duração de 1 tick.",
+  },
+  {
+    id: "accumulator",
+    name: "Acumulador (ACCU)",
+    description:
+      "O valor cresce 1–5% por tick enquanto o preço fica dentro da faixa. Perde todo o stake se a faixa romper. Sem vencimento.",
+  },
+  {
+    id: "multiplier",
+    name: "Multiplicador (MULT)",
+    description:
+      "Multiplica o movimento do preço (x100–x1000). Vende antecipado quando o lucro atinge a meta. Sem vencimento.",
+  },
+];
+
+/** Durações em ticks permitidas pela Deriv para CALL/PUT e dígitos (1–10t). */
+export const TICK_DURATIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+export const MIN_TICK_DURATION = 1;
+export const MAX_TICK_DURATION = 10;
+
+export function clampTickDuration(n: number): number {
+  if (!Number.isFinite(n)) return 5;
+  return Math.min(MAX_TICK_DURATION, Math.max(MIN_TICK_DURATION, Math.round(n)));
+}
+
+/** Taxas de crescimento do Acumulador: 1%–5% por tick. */
+export const GROWTH_RATES = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
+
+/** Multiplicadores oferecidos no painel (a Deriv permite até x2000). */
+export const MULTIPLIERS = [100, 200, 300, 500, 1000] as const;
+
+/** Janelas de cancelamento do Multiplicador (a Deriv devolve o stake se cancelar dentro do prazo). */
+export const CANCELLATION_OPTIONS: { value: string | null; label: string }[] = [
+  { value: null, label: "Sem cancelamento" },
+  { value: "5m", label: "5 minutos" },
+  { value: "10m", label: "10 minutos" },
+  { value: "15m", label: "15 minutos" },
+  { value: "30m", label: "30 minutos" },
+  { value: "60m", label: "60 minutos" },
+];
+
+export interface ContractConfig {
+  /** Duração em ticks (1–10) para Rise/Fall. Dígito usa sempre 1. */
+  tickDuration: number;
+  /** Taxa de crescimento do Acumulador (0.01–0.05). */
+  growthRate: number;
+  /** Lucro em USD que fecha o Acumulador (take profit). */
+  accuTakeProfit: number;
+  /** Multiplicador (100–1000). */
+  multiplier: number;
+  /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.20). */
+  multTakeProfit: number;
+  /** Perda em USD que vende o Multiplicador antecipado. */
+  multStopLoss: number;
+  /** Janela de cancelamento do Multiplicador ("5m"…"60m") ou null. */
+  cancellation: string | null;
+  /** Vender cedo (bot) quando atingir o take profit ou o stop loss. */
+  earlySell: boolean;
+}
+
+export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
+  tickDuration: 5,
+  growthRate: 0.03,
+  accuTakeProfit: 1,
+  multiplier: 100,
+  multTakeProfit: 0.2,
+  multStopLoss: 0.5,
+  cancellation: null,
+  earlySell: true,
+};
+
+/** Direção do sinal (CALL/PUT) → tipo de contrato do modo selecionado. */
+export function mapSignalToContract(direction: "CALL" | "PUT", mode: ContractMode): ContractType {
+  if (mode === "multiplier") return direction === "CALL" ? "MULTUP" : "MULTDOWN";
+  return direction;
+}
+
+/**
+ * Monta o payload da `proposal` da Deriv conforme o modo de contrato.
+ * - Rise/Fall e Dígito: duração em ticks (`duration_unit: "t"`).
+ * - Acumulador: `growth_rate` + `limit_order.take_profit`, sem duração.
+ * - Multiplicador: `multiplier` + `limit_order` (TP/SL) + `cancellation`
+ *   opcional; `duration_unit: "s"` é exigido pela API nova mesmo sem duração.
+ */
+export function buildProposalParams(args: {
+  mode: ContractMode;
+  direction: ContractType;
+  stake: number;
+  currency: string;
+  symbol: string;
+  contract: ContractConfig;
+}): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    proposal: 1,
+    amount: args.stake,
+    basis: "stake",
+    currency: args.currency,
+    underlying_symbol: args.symbol,
+  };
+  switch (args.mode) {
+    case "accumulator":
+      return {
+        ...base,
+        contract_type: "ACCU",
+        growth_rate: args.contract.growthRate,
+        limit_order: { take_profit: args.contract.accuTakeProfit },
+      };
+    case "multiplier": {
+      const type = args.direction === "CALL" ? "MULTUP" : "MULTDOWN";
+      return {
+        ...base,
+        contract_type: type,
+        duration_unit: "s",
+        multiplier: args.contract.multiplier,
+        limit_order: {
+          take_profit: args.contract.multTakeProfit,
+          stop_loss: args.contract.multStopLoss,
+        },
+        ...(args.contract.cancellation ? { cancellation: args.contract.cancellation } : {}),
+      };
+    }
+    case "digit":
+      return { ...base, contract_type: args.direction, duration: 1, duration_unit: "t" };
+    case "rise_fall":
+    default:
+      return {
+        ...base,
+        contract_type: args.direction,
+        duration: clampTickDuration(args.contract.tickDuration),
+        duration_unit: "t",
+      };
+  }
+}
+
+/**
+ * Venda antecipada (bot): true quando o lucro atingiu a meta de take profit
+ * ou a perda atingiu o stop loss. É a segunda camada de proteção — a Deriv
+ * já fecha sozinha pelo `limit_order`, mas o bot vende na hora que vê o
+ * lucro, sem esperar pelo próximo tick.
+ */
+export function shouldEarlySell(
+  profit: number,
+  takeProfit: number | null,
+  stopLoss: number | null,
+  enabled: boolean,
+): boolean {
+  if (!enabled) return false;
+  if (takeProfit != null && profit >= takeProfit) return true;
+  if (stopLoss != null && profit <= -stopLoss) return true;
+  return false;
+}
+
+export function contractModeLabel(mode: ContractMode): string {
+  return CONTRACT_MODES.find((m) => m.id === mode)?.name ?? mode;
+}

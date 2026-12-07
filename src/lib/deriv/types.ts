@@ -1,5 +1,8 @@
 // Typed shapes for the Deriv Options API (REST + WebSocket) messages this app uses.
 // Reference: https://developers.deriv.com/llms.txt — symbol field is `underlying_symbol`.
+// Contract types: Rise/Fall (CALL/PUT), Digit (DIGITEVEN/DIGITODD), Accumulator
+// (ACCU) and Multipliers (MULTUP/MULTDOWN). Tick durations 1–10t confirmed via
+// contracts_for for every Volatility symbol (R_10…R_100, 1HZ10V…1HZ100V).
 
 export type AccountType = "demo" | "real";
 
@@ -59,7 +62,15 @@ export interface PingResponse extends BaseResponse<"ping"> {
   ping?: "pong";
 }
 
-export type ContractType = "CALL" | "PUT" | "DIGITEVEN" | "DIGITODD";
+export type ContractType = "CALL" | "PUT" | "DIGITEVEN" | "DIGITODD" | "ACCU" | "MULTUP" | "MULTDOWN";
+
+/** Limit order: fecha o contrato quando a condição é atingida (só MULTUP/MULTDOWN e ACCU). */
+export interface LimitOrder {
+  /** Lucro em USD que fecha o contrato automaticamente. */
+  take_profit?: number;
+  /** Perda em USD que fecha o contrato automaticamente. */
+  stop_loss?: number;
+}
 
 export interface ProposalRequest {
   proposal: 1;
@@ -67,9 +78,17 @@ export interface ProposalRequest {
   basis: "stake" | "payout";
   contract_type: ContractType;
   currency: string;
-  duration: number;
-  duration_unit: "t" | "s" | "m";
+  /** Duração — só para contratos com vencimento (CALL/PUT/DIGIT). ACCU e MULT não têm duração. */
+  duration?: number;
+  duration_unit?: "t" | "s" | "m";
   underlying_symbol: string;
+  /** Taxa de crescimento do Acumulador: 0.01–0.05 (1%–5%). */
+  growth_rate?: number;
+  /** Multiplicador (ex.: 100–1000). Só MULTUP/MULTDOWN. */
+  multiplier?: number;
+  /** Duração do cancelamento (ex.: "5m", "60m"). Só MULTUP/MULTDOWN. */
+  cancellation?: string;
+  limit_order?: LimitOrder;
 }
 
 export interface ProposalResponse extends BaseResponse<"proposal"> {
@@ -81,6 +100,13 @@ export interface ProposalResponse extends BaseResponse<"proposal"> {
     spot_time: number;
     longcode: string;
     date_start: number;
+    /** Detalhes do contrato (presente no ACCU): payout máximo, nº máx. de ticks, barreira. */
+    contract_details?: {
+      maximum_payout?: number;
+      maximum_ticks?: number;
+      tick_size_barrier?: number;
+      ticks_stayed_in?: number;
+    };
   };
 }
 
@@ -96,6 +122,15 @@ export interface BuyResponse extends BaseResponse<"buy"> {
   };
 }
 
+/** Resposta do `sell` (venda antecipada): price 0 = vender ao preço de mercado. */
+export interface SellResponse extends BaseResponse<"sell"> {
+  sell?: {
+    balance_after: number;
+    sold_for: number;
+    transaction_id: number;
+  };
+}
+
 export interface OpenContract {
   contract_id?: number;
   contract_type?: string;
@@ -103,6 +138,10 @@ export interface OpenContract {
   buy_price?: string | number;
   entry_spot?: string | number | null;
   exit_spot?: string | number | null;
+  /** Valor atual do contrato (MULT/ACCU). */
+  current_value?: string | number;
+  /** Preço de venda atual (MULT/ACCU). */
+  bid_price?: string | number;
   profit?: string | number;
   is_sold?: 0 | 1;
   is_expired?: 0 | 1;
@@ -120,6 +159,7 @@ export type DerivResponse =
   | PingResponse
   | ProposalResponse
   | BuyResponse
+  | SellResponse
   | ProposalOpenContractResponse
   | BaseResponse<"forget" | "forget_all">;
 
