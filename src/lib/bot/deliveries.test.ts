@@ -409,10 +409,10 @@ describe("CRESCIMENTO PADRÃO 1% — a taxa não muda o stake", () => {
     const base = { mode: "accumulator" as const, direction: "ACCU" as const, stake: 1, currency: "USD", symbol: "1HZ100V" };
     const p1 = buildProposalParams({ ...base, contract: { ...DEFAULT_CONTRACT_CONFIG, growthRate: 0.01 } });
     const p5 = buildProposalParams({ ...base, contract: { ...DEFAULT_CONTRACT_CONFIG, growthRate: 0.05 } });
-    expect(p1.amount).toBe(1);
-    expect(p5.amount).toBe(1);
-    expect(p1.growth_rate).toBe(0.01);
-    expect(p5.growth_rate).toBe(0.05);
+    expect(p1["amount"]).toBe(1);
+    expect(p5["amount"]).toBe(1);
+    expect(p1["growth_rate"]).toBe(0.01);
+    expect(p5["growth_rate"]).toBe(0.05);
   });
 });
 

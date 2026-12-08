@@ -234,16 +234,14 @@ export function buildProposalParams(args: {
       // limit_order nativo — nesse caso só vai o take profit, e o fecho
       // pela margem é feito pela venda antecipada do bot a cada tick
       // (mecanismo principal, igual ao TP de 0,002 do Multiplicador).
-      const stopLoss =
-        args.contract.accuStopLoss >= MIN_LIMIT_TAKE_PROFIT ? args.contract.accuStopLoss : undefined;
+      // Regra do utilizador (08/12/2026): o Acumulador NUNCA fecha em
+      // negativo por stop — espera ficar positivo. Por isso não se envia
+      // stop_loss à Deriv; só o take profit.
       return {
         ...base,
         contract_type: "ACCU",
         growth_rate: args.contract.growthRate,
-        limit_order: {
-          take_profit: args.contract.accuTakeProfit,
-          ...(stopLoss !== undefined ? { stop_loss: stopLoss } : {}),
-        },
+        limit_order: { take_profit: args.contract.accuTakeProfit },
       };
     }
     case "multiplier": {

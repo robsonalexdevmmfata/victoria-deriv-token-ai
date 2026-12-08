@@ -377,3 +377,18 @@ describe("entrada conservadora — só com ticks bem calmos", () => {
     expect(c.calm).toBe(true);
   });
 });
+
+import { accuSellAllowed, isFreshTickForEntry } from "./accumulator";
+import { describe as d2, it as i2, expect as e2 } from "vitest";
+d2("accumulator user rules", () => {
+  i2("never sells at zero or negative P/L", () => {
+    e2(accuSellAllowed(-0.22)).toBe(false);
+    e2(accuSellAllowed(0)).toBe(false);
+    e2(accuSellAllowed(0.22)).toBe(true);
+  });
+  i2("enters only on a tick newer than the last close", () => {
+    e2(isFreshTickForEntry(100, 100)).toBe(false);
+    e2(isFreshTickForEntry(101, 100)).toBe(true);
+    e2(isFreshTickForEntry(null, null)).toBe(false);
+  });
+});

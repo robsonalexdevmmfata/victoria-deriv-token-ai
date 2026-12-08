@@ -59,7 +59,13 @@ import {
   type RiskConfig,
 } from "@/lib/bot/risk";
 import { aiAllows, aiOfflineAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
-import { analysisScopeForMode, shouldExitAccuEarly } from "@/lib/bot/accumulator";
+import {
+  accumulatorTicksElapsed,
+  accuSellAllowed,
+  analysisScopeForMode,
+  isFreshTickForEntry,
+  shouldExitAccuEarly,
+} from "@/lib/bot/accumulator";
 import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
 import { closeReasonLabel, guardianDecision, type CloseReason } from "@/lib/bot/guardian";
 import {
@@ -369,6 +375,8 @@ export function useVictoriaBot() {
   const [ticksStale, setTicksStale] = useState(false);
   /** Instante (ms) a partir do qual se pode abrir a próxima ordem no Multiplicador (atraso técnico anti-duplicata após um fecho). */
   const nextOpenAtRef = useRef(0);
+  /** Epoch do último tick no momento do fecho — a próxima entrada exige um tick novo. */
+  const lastCloseTickEpochRef = useRef<number | null>(null);
 
   // --- pontuação do motor (outros modos) e diário de operações
   // No Multiplicador não há pontuação: fica sempre null.
@@ -614,7 +622,9 @@ export function useVictoriaBot() {
             }
           } else if (tracked.mode === "accumulator") {
             const { contractCfg: cc } = cfgRef.current;
-            const earlySell = shouldEarlySell(profit, tracked.takeProfit, tracked.stopLoss, cc.earlySell);
+            // Nunca vender em negativo: só o TP (lucro positivo) fecha a ordem.
+            const earlySell =
+              accuSellAllowed(profit) && shouldEarlySell(profit, tracked.takeProfit, null, cc.earlySell);
             // Saída antecipada por aproximação da barreira (fecho rápido):
             // lucro parcial (≥ metade do TP Stop) com o preço encostado na
             // barreira — vende antes do rompimento levar o stake inteiro.
@@ -637,7 +647,7 @@ export function useVictoriaBot() {
                     : null,
                 liveMaxTicks: tracked.maxTicks,
               });
-            if ((earlySell || barrierExit) && Date.now() >= tracked.sellRetryAt) {
+            if ((earlySell || barrierExit) && accuSellAllowed(profit) && Date.now() >= tracked.sellRetryAt) {
               tracked.sellRequested = true;
               // Distingue o motivo: perda na margem stop loss, lucro no TP
               // Stop, ou saída antecipada perto da barreira.
@@ -662,6 +672,7 @@ export function useVictoriaBot() {
       openContractsRef.current.delete(id);
       // Atraso técnico mínimo antes da próxima abertura (anti-duplicata).
       nextOpenAtRef.current = Date.now() + REOPEN_DELAY_MS;
+      lastCloseTickEpochRef.current = ticksRef.current[ticksRef.current.length - 1]?.epoch ?? null;
       if (msg.subscription?.id) socketRef.current?.fire({ forget: msg.subscription.id });
 
       const pnl = finalPnl ?? 0;
@@ -689,7 +700,11 @@ export function useVictoriaBot() {
           : "Fecho da Deriv";
       logDecision(
         "info",
-        `Ordem fechada: ${lost ? "LOSS" : "WIN"} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} USD — ${closeLabel}`,
+        `Ordem fechada: ${lost ? "LOSS" : "WIN"} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} USD — ${closeLabel}${
+          tracked.mode === "accumulator"
+            ? ` — ${accumulatorTicksElapsed(ticksRef.current, tradesRef.current.find((t) => t.id === id)?.time ?? Date.now())} ticks decorridos`
+            : ""
+        }`,
       );
       notify(
         "close",
@@ -989,6 +1004,16 @@ export function useVictoriaBot() {
       }
       // O sinal tem de ser do tipo do modo de contrato selecionado.
       if (cm === "accumulator" && signal.contractType !== "ACCU") return;
+      if (
+        cm === "accumulator" &&
+        !isFreshTickForEntry(
+          ticksRef.current[ticksRef.current.length - 1]?.epoch ?? null,
+          lastCloseTickEpochRef.current,
+        )
+      ) {
+        logDecision("skip", "Acumulador: à espera de um tick novo para entrar");
+        return;
+      }
       if (cm === "digit" && signal.contractType !== "DIGITEVEN" && signal.contractType !== "DIGITODD")
         return;
       if (cm === "rise_fall" && signal.contractType !== "CALL" && signal.contractType !== "PUT") return;

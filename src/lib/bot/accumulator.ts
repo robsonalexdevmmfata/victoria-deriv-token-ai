@@ -473,3 +473,21 @@ export function accumulatorProgress(args: {
     breached: nearestDist < 0,
   };
 }
+
+/**
+ * Regra do utilizador: o bot só vende um Acumulador com lucro positivo.
+ * Com P/L negativo ou zero espera — nunca vende em loss.
+ */
+export function accuSellAllowed(profit: number): boolean {
+  return profit > 0;
+}
+
+/**
+ * Entrada só num tick NOVO: depois de uma ordem fechar, a próxima só abre
+ * quando chega um tick com epoch posterior ao último tick visto no fecho.
+ */
+export function isFreshTickForEntry(latestEpoch: number | null, lastCloseEpoch: number | null): boolean {
+  if (latestEpoch == null) return false;
+  if (lastCloseEpoch == null) return true;
+  return latestEpoch > lastCloseEpoch;
+}

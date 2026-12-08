@@ -211,14 +211,14 @@ describe("contract proposals", () => {
     expect(DEFAULT_CONTRACT_CONFIG.accuStopLoss).toBe(0.001);
     expect(p.limit_order).not.toHaveProperty("stop_loss");
   });
-  it("accumulator sends stop_loss in limit_order when >= 0,01", () => {
+  it("accumulator never sends stop_loss (holds until positive)", () => {
     const p = buildProposalParams({
       ...base,
       mode: "accumulator",
       direction: "ACCU",
       contract: { ...DEFAULT_CONTRACT_CONFIG, accuStopLoss: 0.05 },
     });
-    expect(p.limit_order).toMatchObject({ take_profit: 0.21, stop_loss: 0.05 });
+    expect(p.limit_order).toEqual({ take_profit: 0.21 });
     const small = buildProposalParams({
       ...base,
       mode: "accumulator",
@@ -982,7 +982,7 @@ describe("DEMO scenario simulation: full MULT cycle end-to-end", () => {
         currency: "USD",
         symbol: "R_100",
         contract: cfg,
-      }).contract_type,
+      })["contract_type"],
     ).toBe("MULTUP");
     // 2. Posição negativa (−0,10): o Guardian segura e aguarda a recuperação.
     expect(guardianDecision(-0.1, 0, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("hold");
