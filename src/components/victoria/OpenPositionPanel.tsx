@@ -108,7 +108,9 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
                   {isAccu && (
                     <>
                       <dt className="text-muted-foreground">TP Stop</dt>
-                      <dd className="text-right tabular-nums">+{takeProfit.toFixed(3)} USD</dd>
+                      <dd className="text-right tabular-nums font-semibold text-success">
+                        +US$ {takeProfit.toFixed(2)}
+                      </dd>
                       <dt className="text-muted-foreground">Margem Stop Loss</dt>
                       <dd className="text-right tabular-nums">
                         -{bot.contractCfg.accuStopLoss.toFixed(3)} USD
@@ -158,8 +160,8 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
         )}
         <p className="text-xs text-muted-foreground">
           {open.some((t) => t.mode === "accumulator")
-            ? "Acumulador: cresce por tick dentro da faixa; se a faixa romper, perde-se o stake. Vende ao atingir o TP Stop ou a Margem Stop Loss."
-            : "No negativo o bot aguarda a recuperação; fecha ao atingir +0,002 USD ou o Stop Loss de −0,50 USD."}
+            ? `Acumulador: cresce por tick dentro da faixa; se a faixa romper, perde-se o stake. Vende ao atingir o TP Stop (+US$ ${bot.contractCfg.accuTakeProfit.toFixed(2)}) ou a Margem Stop Loss (-US$ ${bot.contractCfg.accuStopLoss.toFixed(3)}). Se o preço encostar na barreira com lucro parcial (≥ metade do TP Stop), vende antes do rompimento.`
+            : `No negativo o bot aguarda a recuperação; fecha ao atingir +${bot.contractCfg.multTakeProfit.toFixed(3)} USD ou o Stop Loss de −${bot.contractCfg.multStopLoss.toFixed(2)} USD.`}
         </p>
       </CardContent>
     </Card>

@@ -166,11 +166,14 @@ export interface ContractConfig {
  * Configuração padrão = configuração atual do utilizador (preservada):
  * MULT x400 (máximo válido no Volatility 100), TP 0,002, SL 0,50, venda
  * antecipada automática. No Multiplicador o bot só abre para cima (MULTUP).
+ * ACCU: TP Stop 0,21 USD (fecho rápido — as ordens chegavam a +0,30 e
+ * depois rompiam a faixa e perdiam o stake inteiro; com 0,21 o bot vende
+ * o lucro antes da reversão) e Margem Stop Loss 0,001.
  */
 export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
   tickDuration: 5,
   growthRate: 0.03,
-  accuTakeProfit: 1,
+  accuTakeProfit: 0.21,
   accuStopLoss: 0.001,
   multiplier: 400,
   multTakeProfit: 0.002,
@@ -297,6 +300,14 @@ export function shouldEarlySell(
   if (stopLoss != null && profit <= -stopLoss) return true;
   return false;
 }
+
+/**
+ * Fecho rápido do Acumulador (TP Stop 0,21 por padrão): a venda
+ * antecipada corre a cada tick e fecha assim que o P/L atinge o valor
+ * configurado — 0,209 não fecha, 0,21 fecha. O valor é o que o utilizador
+ * digitou no campo "Take Profit Stop (USD)": mudar o campo muda o fecho,
+ * sem precisar de reiniciar nada (o hook lê o valor atual a cada tick).
+ */
 
 export function contractModeLabel(mode: ContractMode): string {
   return CONTRACT_MODES.find((m) => m.id === mode)?.name ?? mode;

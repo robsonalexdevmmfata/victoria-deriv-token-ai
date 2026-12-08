@@ -25,16 +25,55 @@ export type CloseReason =
   | "trailing_stop"
   | "momentum_loss"
   | "expired"
-  | "manual";
+  | "manual"
+  | "barrier_exit";
 
+/**
+ * Rótulos genéricos (sem valores). Os painéis e o diário devem usar
+ * `closeReasonLabel` com os valores configurados, para o rótulo mostrar
+ * sempre o TP Stop / Stop Loss real (ex.: "TP Stop +0,21") em vez de um
+ * valor fixo desatualizado.
+ */
 export const CLOSE_REASON_LABELS: Record<CloseReason, string> = {
-  take_profit: "Atingiu +0,002",
-  stop_loss: "Stop loss -0,50",
+  take_profit: "Take Profit",
+  stop_loss: "Stop Loss",
   trailing_stop: "Trailing stop",
   momentum_loss: "Perda de momentum",
   expired: "Contrato expirado",
   manual: "Fechado manualmente",
+  barrier_exit: "Saída antecipada — perto da barreira",
 };
+
+/**
+ * Rótulo do motivo do fecho com os valores reais configurados (dinâmico).
+ * No Acumulador mostra o TP Stop e a Margem Stop Loss atuais; no
+ * Multiplicador, o Take Profit e o Stop Loss atuais. Sem valores, usa os
+ * padrões do Multiplicador (TP 0,002 / SL 0,50).
+ */
+export function closeReasonLabel(
+  reason: CloseReason,
+  opts?: { takeProfit?: number | undefined; stopLoss?: number | undefined; mode?: "accumulator" | "multiplier" },
+): string {
+  const mode = opts?.mode ?? "multiplier";
+  const tp = opts?.takeProfit ?? 0.002;
+  const sl = opts?.stopLoss ?? 0.5;
+  switch (reason) {
+    case "take_profit":
+      return mode === "accumulator" ? `TP Stop +${tp.toFixed(2)}` : `Take Profit +${tp.toFixed(3)}`;
+    case "stop_loss":
+      return mode === "accumulator" ? `Margem Stop Loss -${sl.toFixed(3)}` : `Stop Loss -${sl.toFixed(2)}`;
+    case "trailing_stop":
+      return "Trailing stop";
+    case "momentum_loss":
+      return "Perda de momentum";
+    case "expired":
+      return "Contrato expirado";
+    case "manual":
+      return "Fechado manualmente";
+    case "barrier_exit":
+      return "Saída antecipada — perto da barreira";
+  }
+}
 
 export interface GuardianConfig {
   /** Alvo de lucro em USD (padrão do Multiplicador: 0,002). */

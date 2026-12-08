@@ -1,6 +1,10 @@
+import { useState } from "react";
+import { Trash2 } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { contractLabel } from "@/lib/bot/strategies";
-import { CLOSE_REASON_LABELS } from "@/lib/bot/guardian";
+import { closeReasonLabel } from "@/lib/bot/guardian";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -12,10 +16,29 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 export function JournalPanel({ bot }: { bot: VictoriaBot }) {
   const s = bot.journalSummary;
   const rows = bot.journal.slice(0, 10);
+  /** Limpeza do histórico em dois passos (primeiro clique arma, segundo confirma). */
+  const [confirmClear, setConfirmClear] = useState(false);
+  const onClear = () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
+    bot.clearHistory();
+  };
   return (
     <Card>
-      <CardHeader className="pb-2">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-2">
         <CardTitle className="text-base">Diário e relatório</CardTitle>
+        <Button
+          variant={confirmClear ? "destructive" : "ghost"}
+          size="sm"
+          onClick={onClear}
+          onBlur={() => setConfirmClear(false)}
+          disabled={bot.running || bot.journal.length === 0}
+        >
+          <Trash2 /> {confirmClear ? "Confirmar limpeza?" : "Limpar histórico"}
+        </Button>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
         {s.total === 0 ? (
@@ -88,7 +111,19 @@ export function JournalPanel({ bot }: { bot: VictoriaBot }) {
                       {j.classification ?? "sem classificação"}
                       {j.score != null ? ` · pontuação ${j.score}` : ""}
                       {j.aiDecision ? ` · IA: ${j.aiDecision} ${j.aiConfidence != null ? `(${j.aiConfidence}%)` : ""}` : ""}
-                      {j.closeReason ? ` · fecho: ${CLOSE_REASON_LABELS[j.closeReason]}` : ""}
+                      {j.closeReason
+                        ? ` · fecho: ${closeReasonLabel(j.closeReason, {
+                            takeProfit:
+                              j.mode === "accumulator"
+                                ? bot.contractCfg.accuTakeProfit
+                                : bot.contractCfg.multTakeProfit,
+                            stopLoss:
+                              j.mode === "accumulator"
+                                ? bot.contractCfg.accuStopLoss
+                                : bot.contractCfg.multStopLoss,
+                            mode: j.mode === "accumulator" ? "accumulator" : "multiplier",
+                          })}`
+                        : ""}
                     </div>
                   </li>
                 ))}

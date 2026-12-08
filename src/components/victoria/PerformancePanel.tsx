@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -5,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { contractLabel } from "@/lib/bot/strategies";
-import { CLOSE_REASON_LABELS } from "@/lib/bot/guardian";
+import { closeReasonLabel } from "@/lib/bot/guardian";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -43,14 +44,45 @@ export function KpiGrid({ bot }: { bot: VictoriaBot }) {
 
 const fmt = (n: number | null, d = 2) => (n == null ? "—" : n.toFixed(d));
 
+/** Rótulo do fecho com os valores configurados (TP Stop / Stop Loss reais). */
+function closeLabelFor(
+  bot: VictoriaBot,
+  t: { mode: string; closeReason: Parameters<typeof closeReasonLabel>[0] | null },
+): string {
+  if (!t.closeReason) return "—";
+  const isAccu = t.mode === "accumulator";
+  return closeReasonLabel(t.closeReason, {
+    takeProfit: isAccu ? bot.contractCfg.accuTakeProfit : bot.contractCfg.multTakeProfit,
+    stopLoss: isAccu ? bot.contractCfg.accuStopLoss : bot.contractCfg.multStopLoss,
+    mode: isAccu ? "accumulator" : "multiplier",
+  });
+}
+
 export function TradesTable({ bot }: { bot: VictoriaBot }) {
   const pip = bot.ticks[bot.ticks.length - 1]?.pipSize ?? 2;
+  /** Limpeza do histórico em dois passos (primeiro clique arma, segundo confirma). */
+  const [confirmClear, setConfirmClear] = useState(false);
+  const hasHistory = bot.trades.length > 0 || bot.journal.length > 0;
+  const onClear = () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
+    bot.clearHistory();
+  };
   return (
     <Card className="bg-card/80">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="text-base">Operações em tempo real</CardTitle>
-        <Button variant="ghost" size="sm" onClick={bot.resetSession} disabled={bot.running || !bot.trades.length}>
-          <Trash2 /> Limpar
+        <Button
+          variant={confirmClear ? "destructive" : "ghost"}
+          size="sm"
+          onClick={onClear}
+          onBlur={() => setConfirmClear(false)}
+          disabled={bot.running || !hasHistory}
+        >
+          <Trash2 /> {confirmClear ? "Confirmar limpeza?" : "Limpar histórico"}
         </Button>
       </CardHeader>
       <CardContent>
@@ -114,7 +146,7 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                     </dd>
                     <dt className="text-muted-foreground">Fecho</dt>
                     <dd className="text-right text-muted-foreground">
-                      {t.closeReason ? CLOSE_REASON_LABELS[t.closeReason] : "—"}
+                      {closeLabelFor(bot, t)}
                     </dd>
                   </dl>
                 </div>
@@ -181,7 +213,7 @@ export function TradesTable({ bot }: { bot: VictoriaBot }) {
                         {t.entryReason ?? "—"}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {t.closeReason ? CLOSE_REASON_LABELS[t.closeReason] : "—"}
+                        {closeLabelFor(bot, t)}
                       </TableCell>
                     </TableRow>
                   ))}

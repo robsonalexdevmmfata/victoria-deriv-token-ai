@@ -201,7 +201,7 @@ describe("contract proposals", () => {
     expect(p).toMatchObject({
       contract_type: "ACCU",
       growth_rate: 0.03,
-      limit_order: { take_profit: 1 },
+      limit_order: { take_profit: 0.21 },
     });
     expect(p).not.toHaveProperty("duration");
     // Margem Stop Loss padrão 0,001 < 0,01: não vai no limit_order nativo —
@@ -216,14 +216,14 @@ describe("contract proposals", () => {
       direction: "ACCU",
       contract: { ...DEFAULT_CONTRACT_CONFIG, accuStopLoss: 0.05 },
     });
-    expect(p.limit_order).toMatchObject({ take_profit: 1, stop_loss: 0.05 });
+    expect(p.limit_order).toMatchObject({ take_profit: 0.21, stop_loss: 0.05 });
     const small = buildProposalParams({
       ...base,
       mode: "accumulator",
       direction: "ACCU",
       contract: { ...DEFAULT_CONTRACT_CONFIG, accuStopLoss: 0.001 },
     });
-    expect(small.limit_order).toMatchObject({ take_profit: 1 });
+    expect(small.limit_order).toMatchObject({ take_profit: 0.21 });
     expect(small.limit_order).not.toHaveProperty("stop_loss");
   });
   it("multiplier always opens MULTUP (up only), with limits", () => {
@@ -344,18 +344,18 @@ describe("early sell (multiplier / accumulator)", () => {
     expect(shouldEarlySell(0.25, null, null, true)).toBe(false);
   });
   it("accumulator closes on the margin stop loss of -0,001", () => {
-    // Margem Stop Loss padrão do Acumulador (TP Stop 1,00).
-    expect(shouldEarlySell(-0.001, 1, 0.001, true)).toBe(true);
-    expect(shouldEarlySell(-0.002, 1, 0.001, true)).toBe(true);
+    // Margem Stop Loss padrão do Acumulador (TP Stop 0,21).
+    expect(shouldEarlySell(-0.001, 0.21, 0.001, true)).toBe(true);
+    expect(shouldEarlySell(-0.002, 0.21, 0.001, true)).toBe(true);
   });
   it("accumulator holds a micro-loss below the margin stop loss", () => {
-    expect(shouldEarlySell(-0.0005, 1, 0.001, true)).toBe(false);
-    expect(shouldEarlySell(-0.0009, 1, 0.001, true)).toBe(false);
+    expect(shouldEarlySell(-0.0005, 0.21, 0.001, true)).toBe(false);
+    expect(shouldEarlySell(-0.0009, 0.21, 0.001, true)).toBe(false);
   });
-  it("accumulator closes when profit reaches the TP Stop of 1,00", () => {
-    expect(shouldEarlySell(1, 1, 0.001, true)).toBe(true);
-    expect(shouldEarlySell(1.5, 1, 0.001, true)).toBe(true);
-    expect(shouldEarlySell(0.999, 1, 0.001, true)).toBe(false);
+  it("accumulator closes when profit reaches the TP Stop of 0,21", () => {
+    expect(shouldEarlySell(0.21, 0.21, 0.001, true)).toBe(true);
+    expect(shouldEarlySell(0.3, 0.21, 0.001, true)).toBe(true);
+    expect(shouldEarlySell(0.209, 0.21, 0.001, true)).toBe(false);
   });
 });
 

@@ -113,6 +113,9 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
         <span className="rounded-md bg-primary/15 px-2 py-1 text-xs font-semibold text-primary">
           IA analisa só: {bot.symbol}
         </span>
+        <span className="rounded-md bg-success/15 px-2 py-1 text-xs font-semibold text-success">
+          TP Stop: +US$ {bot.contractCfg.accuTakeProfit.toFixed(2)}
+        </span>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="mb-1 flex flex-wrap items-end gap-3">
@@ -306,7 +309,9 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
                 {open.maxPayout != null ? `$${open.maxPayout.toFixed(2)}` : "—"}
               </dd>
               <dt className="text-muted-foreground">TP Stop</dt>
-              <dd className="text-right tabular-nums">+{bot.contractCfg.accuTakeProfit.toFixed(2)} USD</dd>
+              <dd className="text-right tabular-nums font-semibold text-success">
+                +US$ {bot.contractCfg.accuTakeProfit.toFixed(2)}
+              </dd>
               <dt className="text-muted-foreground">Margem Stop Loss</dt>
               <dd className="text-right tabular-nums">-{bot.contractCfg.accuStopLoss.toFixed(3)} USD</dd>
               <dt className="text-muted-foreground">Distância à barreira</dt>

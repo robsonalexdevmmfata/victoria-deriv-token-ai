@@ -67,6 +67,43 @@ export function accumulatorTicksElapsed(
   return n;
 }
 
+/**
+ * Saída antecipada do Acumulador por aproximação da barreira ("sair mais
+ * cedo"): dentro da faixa o lucro do ACCU só cresce — ele só cai quando a
+ * faixa rompe, e aí perde-se o stake inteiro. Por isso, quando o lucro já
+ * passou de metade do TP Stop mas o preço está a menos de 25% da
+ * meia-faixa de uma barreira (zona de risco do `accumulatorProgress`),
+ * vende-se o lucro parcial em vez de esperar pelo TP Stop ou pelo
+ * rompimento. É a segunda camada do fecho rápido, a seguir ao TP Stop
+ * (0,21 por padrão): o TP fecha no alvo, esta regra fecha antes quando o
+ * preço encosta na barreira com lucro parcial.
+ *
+ * Não muda a calibragem de entrada (faixa até 0,35%, teto 0,40%) nem o
+ * fallback do sinal local — só decide a saída da ordem já aberta.
+ */
+export const ACCU_EARLY_EXIT_MIN_TP_FRACTION = 0.5;
+export const ACCU_EARLY_EXIT_BARRIER_ZONE_PCT = 25;
+
+export function shouldExitAccuEarly(args: {
+  entrySpot: number;
+  growthRate: number;
+  takeProfit: number;
+  currentQuote: number;
+  pnl: number;
+}): boolean {
+  if (args.takeProfit <= 0 || args.pnl < args.takeProfit * ACCU_EARLY_EXIT_MIN_TP_FRACTION) return false;
+  const progress = accumulatorProgress({
+    entrySpot: args.entrySpot,
+    stake: 1,
+    growthRate: args.growthRate,
+    takeProfit: args.takeProfit,
+    currentQuote: args.currentQuote,
+    pnl: args.pnl,
+    ticksElapsed: 0,
+  });
+  return !progress.breached && progress.atRisk;
+}
+
 export interface AccumulatorProgress {
   /** Barreiras da faixa. */
   barriers: AccumulatorBarriers;

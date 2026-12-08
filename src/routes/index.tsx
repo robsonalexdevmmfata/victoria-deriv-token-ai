@@ -8,6 +8,7 @@ import { ControlPanel } from "@/components/victoria/ControlPanel";
 import { DecisionLog } from "@/components/victoria/DecisionLog";
 import { DigitPanel } from "@/components/victoria/DigitPanel";
 import { JournalPanel } from "@/components/victoria/JournalPanel";
+import { RealMarketsPanel } from "@/components/victoria/RealMarketsPanel";
 import { MarketPanel } from "@/components/victoria/MarketPanel";
 import { OpenPositionPanel } from "@/components/victoria/OpenPositionPanel";
 import { KpiGrid, TradesTable } from "@/components/victoria/PerformancePanel";
@@ -115,6 +116,12 @@ function Index() {
           </div>
         </aside>
       </div>
+      {/*
+        Mercados reais (não OTC) — seção separada do bot de Volatility:
+        Forex e cripto da Deriv, só gráficos, indicadores e análise da IA.
+        Sem operação: a operação nestes mercados ainda não foi testada em demo.
+      */}
+      <RealMarketsPanel bot={bot} />
       <p className="pb-4 text-center text-xs text-muted-foreground">
         Negociar envolve risco. Teste sempre primeiro na conta Demo. Nenhuma estratégia garante lucro — os
         resultados passados não preveem resultados futuros.

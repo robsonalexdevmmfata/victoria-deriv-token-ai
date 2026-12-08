@@ -243,7 +243,7 @@ export function ContractPanel(props: {
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                No negativo o bot aguarda a recuperação; o Stop Loss de 0,50 protege o capital. No Multiplicador
+                No negativo o bot aguarda a recuperação; o Stop Loss de {cfg.multStopLoss.toFixed(2)} protege o capital. No Multiplicador
                 o bot só abre para cima (MULTUP) — a IA gere a entrada e o fecho.
               </p>
             </div>
@@ -263,8 +263,8 @@ export function ContractPanel(props: {
                 min={0}
                 max={GROWTH_RATES.length - 1}
                 step={1}
-                value={[Math.max(0, GROWTH_RATES.indexOf(cfg.growthRate))]}
-                onValueChange={(v) => set({ growthRate: GROWTH_RATES[v[0] ?? 2] ?? 0.03 })}
+                value={[Math.max(0, GROWTH_RATES.indexOf(cfg.growthRate as (typeof GROWTH_RATES)[number]))]}
+                onValueChange={(v) => set({ growthRate: GROWTH_RATES[(v[0] ?? 2) as 0 | 1 | 2 | 3 | 4] ?? 0.03 })}
                 disabled={disabled}
               />
               <div className="flex justify-between text-xs text-muted-foreground">
@@ -292,6 +292,7 @@ export function ContractPanel(props: {
                 />
                 <p className="text-xs text-muted-foreground">
                   Valor máximo de lucro que a IA espera a ordem atingir para fechar pegando o lucro.
+                  Padrão 0,21 (fecho rápido: vende o lucro antes de a faixa reverter e romper).
                   Se a faixa romper antes, perde-se o stake — por isso o bot só entra com a faixa
                   estreita e a volatilidade estável ou a acalmar.
                 </p>

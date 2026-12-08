@@ -59,9 +59,9 @@ import {
   type RiskConfig,
 } from "@/lib/bot/risk";
 import { aiAllows, aiOfflineAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
-import { analysisScopeForMode } from "@/lib/bot/accumulator";
+import { analysisScopeForMode, shouldExitAccuEarly } from "@/lib/bot/accumulator";
 import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
-import { guardianDecision, type CloseReason } from "@/lib/bot/guardian";
+import { closeReasonLabel, guardianDecision, type CloseReason } from "@/lib/bot/guardian";
 import {
   appendNotification,
   BROWSER_NOTIFY_STORAGE_KEY,
@@ -86,6 +86,7 @@ import {
   type JournalEntry,
   type JournalSummary,
 } from "@/lib/bot/journal";
+import { clearTrades, loadTrades, saveTrades } from "@/lib/bot/trades-store";
 import { type MarketScore } from "@/lib/bot/scoring";
 
 const ACCOUNTS_REFRESH_MS = 30_000;
@@ -120,7 +121,7 @@ export interface TradeRow {
   sellPrice: number | null;
   /** Motivo da entrada (sinal ou veredito da IA). */
   entryReason: string | null;
-  /** Motivo do fecho ("Atingiu +0,002", "Stop loss -0,50", …). */
+  /** Motivo do fecho (rótulo dinâmico com os valores configurados — ver `closeReasonLabel`). */
   closeReason: CloseReason | null;
 }
 
@@ -249,7 +250,11 @@ export function useVictoriaBot() {
 
   // --- bot
   const [running, setRunning] = useState(false);
-  const [trades, setTrades] = useState<TradeRow[]>([]);
+  /** Histórico persistido no navegador (localStorage): sobrevive ao recarregar a página. */
+  const [trades, setTrades] = useState<TradeRow[]>(() => loadTrades());
+  useEffect(() => {
+    saveTrades(trades);
+  }, [trades]);
   const [lastSignal, setLastSignal] = useState<Signal | null>(null);
   const [busy, setBusy] = useState(false);
   /** Última atualização ao vivo do contrato aberto (proposal_open_contract, por tick). */
@@ -573,11 +578,33 @@ export function useVictoriaBot() {
             }
           } else if (tracked.mode === "accumulator") {
             const { contractCfg: cc } = cfgRef.current;
-            if (shouldEarlySell(profit, tracked.takeProfit, tracked.stopLoss, cc.earlySell) && Date.now() >= tracked.sellRetryAt) {
+            const earlySell = shouldEarlySell(profit, tracked.takeProfit, tracked.stopLoss, cc.earlySell);
+            // Saída antecipada por aproximação da barreira (fecho rápido):
+            // lucro parcial (≥ metade do TP Stop) com o preço encostado na
+            // barreira — vende antes do rompimento levar o stake inteiro.
+            const lastTick = ticksRef.current[ticksRef.current.length - 1];
+            const barrierExit =
+              cc.earlySell &&
+              entry != null &&
+              lastTick != null &&
+              tracked.takeProfit != null &&
+              shouldExitAccuEarly({
+                entrySpot: entry,
+                growthRate: cc.growthRate,
+                takeProfit: tracked.takeProfit,
+                currentQuote: lastTick.quote,
+                pnl: profit,
+              });
+            if ((earlySell || barrierExit) && Date.now() >= tracked.sellRetryAt) {
               tracked.sellRequested = true;
-              // Distingue o motivo: perda na margem stop loss ou lucro no TP Stop.
+              // Distingue o motivo: perda na margem stop loss, lucro no TP
+              // Stop, ou saída antecipada perto da barreira.
               tracked.closeReason =
-                tracked.stopLoss != null && profit <= -tracked.stopLoss ? "stop_loss" : "take_profit";
+                barrierExit && !earlySell
+                  ? "barrier_exit"
+                  : tracked.stopLoss != null && profit <= -tracked.stopLoss
+                    ? "stop_loss"
+                    : "take_profit";
               void sellContract(id).then((ok) => {
                 if (!ok) {
                   tracked.sellRequested = false;
@@ -608,24 +635,16 @@ export function useVictoriaBot() {
       lastWasLossRef.current = lost;
       setBusyBoth(false);
       const closeReason = tracked.closeReason;
-      // No Acumulador os rótulos usam os valores do ACCU (TP Stop e Margem
-      // Stop Loss); no Multiplicador mantêm os valores de sempre.
+      // Rótulos dinâmicos: mostram o TP Stop / Stop Loss configurados
+      // (ex.: "TP Stop +0,21"), nunca valores fixos desatualizados.
       const closeLabel =
-        closeReason === "take_profit"
-          ? tracked.mode === "accumulator"
-            ? `TP Stop +${(tracked.takeProfit ?? 0).toFixed(2)}`
-            : "Atingiu +0,002"
-          : closeReason === "stop_loss"
-            ? tracked.mode === "accumulator"
-              ? `Margem Stop Loss -${(tracked.stopLoss ?? 0).toFixed(3)}`
-              : "Stop loss -0,50"
-            : closeReason === "trailing_stop"
-              ? "Trailing stop"
-              : closeReason === "momentum_loss"
-                ? "Perda de momentum"
-                : closeReason === "expired"
-                  ? "Contrato expirado"
-                  : "Fecho da Deriv";
+        closeReason != null
+          ? closeReasonLabel(closeReason, {
+              takeProfit: tracked.takeProfit ?? undefined,
+              stopLoss: tracked.stopLoss ?? undefined,
+              mode: tracked.mode === "accumulator" ? "accumulator" : "multiplier",
+            })
+          : "Fecho da Deriv";
       logDecision(
         "info",
         `Ordem fechada: ${lost ? "LOSS" : "WIN"} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} USD — ${closeLabel}`,
@@ -1342,6 +1361,15 @@ export function useVictoriaBot() {
     statsRef.current = { totalPnl: 0, consecutiveLosses: 0 };
   }, []);
 
+  /** Limpa o histórico (operações + diário), incluindo o guardado no navegador. */
+  const clearHistory = useCallback(() => {
+    if (runningRef.current) return;
+    setTrades([]);
+    setJournal([]);
+    clearTrades();
+    statsRef.current = { totalPnl: 0, consecutiveLosses: 0 };
+  }, []);
+
   const stats = useMemo(() => {
     const closed = trades.filter((t) => t.status !== "OPEN");
     const wins = closed.filter((t) => t.status === "WIN").length;
@@ -1517,6 +1545,7 @@ export function useVictoriaBot() {
     stopBot: () => stopBot("Bot parado."),
     killSwitch,
     resetSession,
+    clearHistory,
     startErrors,
     trades,
     stats,
