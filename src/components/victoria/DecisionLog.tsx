@@ -8,6 +8,11 @@ const STATUS_TONE: Record<string, string> = {
   "Em operação…": "border-success/50 bg-success/10 text-success",
   "IA a analisar…": "border-primary/50 bg-primary/10 text-primary",
   "À procura de sinal": "border-primary/50 bg-primary/10 text-primary",
+  "A abrir ordem…": "border-success/50 bg-success/10 text-success",
+  "Acompanhando posição": "border-success/50 bg-success/10 text-success",
+  "Aguardando recuperação": "border-warning/50 bg-warning/10 text-warning",
+  "Meta batida": "border-success/50 bg-success/10 text-success",
+  "Perda do dia atingida": "border-destructive/50 bg-destructive/10 text-destructive",
   "Em pausa (cooldown)": "border-warning/50 bg-warning/10 text-warning",
   "Fora do horário": "border-warning/50 bg-warning/10 text-warning",
   "Dados defasados": "border-destructive/50 bg-destructive/10 text-destructive",
@@ -68,7 +73,9 @@ export function DecisionLog({ bot }: { bot: VictoriaBot }) {
         </div>
         <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <CircleAlert className="size-3.5" />
-          O bot só entra com filtros OK + IA favorável + confiança dentro do modo escolhido.
+          {bot.contractMode === "multiplier"
+            ? "No Multiplicador a entrada é imediata — sem análise. As travas de risco (stop, meta diária, horário) continuam ativas."
+            : "O bot só entra com filtros OK + IA favorável + confiança dentro do modo escolhido."}
         </p>
       </CardContent>
     </Card>

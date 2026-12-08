@@ -16,6 +16,8 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
   const visible = STRATEGIES.filter((s) => STRATEGIES_BY_MODE[bot.contractMode].includes(s.id));
   // No Multiplicador e no Acumulador, os controlos de ticks não mandam em nada.
   const ticksIgnored = bot.contractMode === "multiplier" || bot.contractMode === "accumulator";
+  // No Multiplicador a entrada é imediata: modo e confiança mínima não mandam em nada.
+  const isMultiplier = bot.contractMode === "multiplier";
   const modeDef = OPERATION_MODES[bot.operationMode];
 
   return (
@@ -25,7 +27,7 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
           <BrainCircuit className="size-4 text-primary" /> Estratégia e Filtro de IA
         </CardTitle>
       </CardHeader>
-      <CardContent className="space-y-5">
+      <CardContent className="space-y-5 p-4 pt-0 sm:p-6 sm:pt-0">
         {/* Modo de operação por confiança */}
         <div className="space-y-2" role="radiogroup" aria-label="Modo de operação">
           <div className="flex items-center justify-between">
@@ -44,14 +46,14 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  disabled={bot.running}
+                  disabled={bot.running || isMultiplier}
                   onClick={() => bot.setOperationMode(m)}
                   className={cn(
-                    "rounded-xl border p-2.5 text-left transition-colors active:scale-[0.98] disabled:opacity-60",
+                    "min-w-0 rounded-xl border p-2 text-left transition-colors active:scale-[0.98] disabled:opacity-60 sm:p-2.5",
                     active ? "border-primary bg-primary/10" : "bg-background/40 hover:bg-accent",
                   )}
                 >
-                  <div className="text-sm font-bold">{def.label}</div>
+                  <div className="text-[11px] font-bold leading-tight sm:text-sm">{def.label}</div>
                   <div className="tabular text-xs text-muted-foreground">
                     {def.min}–{def.max}%
                   </div>
@@ -59,7 +61,11 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
               );
             })}
           </div>
-          <p className="text-xs text-muted-foreground">{modeDef.description}</p>
+          <p className="text-xs text-muted-foreground">
+            {isMultiplier
+              ? "Sem efeito no Multiplicador — a entrada é imediata, sem análise nem confiança mínima."
+              : modeDef.description}
+          </p>
         </div>
 
         <div className="space-y-2" role="radiogroup" aria-label="Estratégia">
@@ -96,11 +102,13 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
             step={1}
             value={[bot.minConfidence]}
             onValueChange={([v]) => v != null && bot.setMinConfidence(v)}
+            disabled={isMultiplier}
             aria-label="Confiança mínima"
           />
           <p className="text-xs text-muted-foreground">
-            Definido pelo modo {operationModeLabel(bot.operationMode)} ({modeDef.min}–{modeDef.max}%): aplica-se à
-            estratégia e à IA.
+            {isMultiplier
+              ? "Sem efeito no Multiplicador — a entrada é imediata, sem confiança mínima."
+              : `Definido pelo modo ${operationModeLabel(bot.operationMode)} (${modeDef.min}–${modeDef.max}%): aplica-se à estratégia e à IA.`}
           </p>
         </div>
 
@@ -121,57 +129,42 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
           {ticksIgnored && (
             <p className="text-xs text-muted-foreground">
               Desativado neste modo — {bot.contractMode === "multiplier"
-                ? "a IA decide as entradas, sem contagem de ticks"
+                ? "a entrada é imediata, sem análise"
                 : "o Acumulador usa faixa de preço, com lookback fixo"}.
             </p>
           )}
         </div>
 
-        <div className={cn("rounded-xl border p-3", passes ? "border-success/50 bg-success/10" : "bg-background/40")}>
-          <div className="flex items-center justify-between text-xs uppercase tracking-wider text-muted-foreground">
-            <span>Sinal atual · {operationModeLabel(bot.operationMode)}</span>
-            <span className={cn("tabular font-bold", passes ? "text-success" : "text-muted-foreground")}>
-              {sig ? `${sig.confidence}%` : "—"}
-            </span>
-          </div>
-          <div className="mt-1 text-sm font-semibold">
-            {sig?.contractType ? contractLabel(sig.contractType) : "Sem entrada"}
-            {sig?.contractType && !passes && (
-              <span className="ml-2 text-xs font-normal text-muted-foreground">abaixo do limite</span>
-            )}
-          </div>
-          <div className="text-xs text-muted-foreground">{sig?.reason ?? "A aguardar dados…"}</div>
-          {bot.contractMode === "multiplier" && bot.lastScore && (
-            <div className="mt-2 border-t pt-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">Pontuação do motor</span>
-                <span className="tabular font-semibold">
-                  {bot.lastScore.score}/100 · {bot.lastScore.classification}
-                </span>
-              </div>
-              <div className="mt-1.5 space-y-1">
-                {bot.lastScore.breakdown.map((c) => (
-                  <div key={c.label} className="flex items-center gap-2 text-xs">
-                    <span className="w-32 shrink-0 text-muted-foreground">{c.label}</span>
-                    <div className="h-1.5 flex-1 rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-primary"
-                        style={{ width: `${Math.min(100, Math.max(0, (c.points / c.max) * 100))}%` }}
-                      />
-                    </div>
-                    <span className="w-10 text-right tabular-nums">
-                      {c.points}/{c.max}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-1.5 text-xs text-muted-foreground">
-                RSI {bot.lastScore.indicators.rsi14.toFixed(0)} · EMA9 {bot.lastScore.indicators.ema9.toFixed(2)} /
-                EMA21 {bot.lastScore.indicators.ema21.toFixed(2)} · ATR {bot.lastScore.indicators.atr14.toFixed(2)}
-              </div>
+        {isMultiplier ? (
+          <div className="rounded-xl border border-success/50 bg-success/10 p-3">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-muted-foreground">
+              <span>Entrada · Multiplicador</span>
+              <span className="tabular font-bold text-success">IMEDIATA</span>
             </div>
-          )}
-        </div>
+            <div className="mt-1 text-sm font-semibold">MULTUP — abre logo</div>
+            <div className="text-xs text-muted-foreground">
+              Sem análise, sem pontuação, sem IA na entrada. A IA só acompanha a posição aberta.
+            </div>
+          </div>
+        ) : (
+          <div
+            className={cn("rounded-xl border p-3", passes ? "border-success/50 bg-success/10" : "bg-background/40")}
+          >
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-muted-foreground">
+              <span>Sinal atual · {operationModeLabel(bot.operationMode)}</span>
+              <span className={cn("tabular font-bold", passes ? "text-success" : "text-muted-foreground")}>
+                {sig ? `${sig.confidence}%` : "—"}
+              </span>
+            </div>
+            <div className="mt-1 text-sm font-semibold">
+              {sig?.contractType ? contractLabel(sig.contractType) : "Sem entrada"}
+              {sig?.contractType && !passes && (
+                <span className="ml-2 text-xs font-normal text-muted-foreground">abaixo do limite</span>
+              )}
+            </div>
+            <div className="text-xs text-muted-foreground">{sig?.reason ?? "A aguardar dados…"}</div>
+          </div>
+        )}
 
         <AiConfirmBox bot={bot} />
       </CardContent>
@@ -183,28 +176,28 @@ function AiConfirmBox({ bot }: { bot: VictoriaBot }) {
   const v = bot.lastAiVerdict;
   const approved = v && !v.failed && v.decision === v.asked && v.confidence >= bot.aiMinConfidence;
   const modeDef = OPERATION_MODES[bot.operationMode];
-  // No Multiplicador a IA é quem decide as entradas — não pode ser desligada.
-  const aiMandatory = bot.contractMode === "multiplier";
+  // No Multiplicador a IA NÃO aprova entradas — só acompanha a posição aberta.
+  const isMultiplier = bot.contractMode === "multiplier";
   return (
     <div className="space-y-3 rounded-xl border bg-background/40 p-3">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="text-sm font-semibold">Confirmação por IA (Groq)</div>
           <div className="text-xs text-muted-foreground">
-            {aiMandatory
-              ? "No Multiplicador a IA decide as entradas — sempre ativa."
+            {isMultiplier
+              ? "No Multiplicador a IA só acompanha a posição aberta — a entrada é imediata, sem aprovação."
               : "A IA aprova ou recusa cada entrada antes da compra."}
           </div>
         </div>
         <Switch
           checked={bot.aiConfirm}
           onCheckedChange={bot.setAiConfirm}
-          disabled={aiMandatory}
+          disabled={isMultiplier}
           aria-label="Confirmação por IA"
         />
       </div>
 
-      {bot.aiConfirm && (
+      {bot.aiConfirm && !isMultiplier && (
         <>
           <div className="space-y-2">
             <div className="flex items-center justify-between">

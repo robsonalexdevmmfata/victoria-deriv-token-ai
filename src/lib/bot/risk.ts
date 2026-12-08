@@ -168,6 +168,19 @@ export function canOpenNewTrade(openCount: number, maxOpenTrades: number | undef
   return openCount < max;
 }
 
+/**
+ * Atraso técnico mínimo (ms) entre o fecho de uma ordem e a abertura da
+ * próxima no Multiplicador — anti-duplicata e anti-spam da API. Não é
+ * análise: é só o tempo para a Deriv confirmar o fecho.
+ */
+export const REOPEN_DELAY_MS = 1500;
+
+/** true quando já passou o atraso técnico desde o último fecho (ou nunca houve fecho). */
+export function canReopen(lastCloseAtMs: number | null, nowMs: number, delayMs = REOPEN_DELAY_MS): boolean {
+  if (lastCloseAtMs == null) return true;
+  return nowMs - lastCloseAtMs >= delayMs;
+}
+
 /** Decide whether the DAY must stop (meta diária atingida). */
 export type DailyStopReason = "daily_profit_goal" | "daily_loss_limit";
 

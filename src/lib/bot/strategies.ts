@@ -30,16 +30,16 @@ export const STRATEGIES: { id: StrategyId; name: string; description: string }[]
   },
   {
     id: "ai",
-    name: "Motor Inteligente (Pontuação + IA)",
+    name: "Entrada Imediata (sem análise)",
     description:
-      "Pontuação com Bollinger, EMA 9/21, RSI 14, ATR e momentum; a IA (Groq) faz a segunda validação. Sem contagem de ticks — a entrada é pontuação + IA. MULTIPLICADOR · sem vencimento.",
+      "No Multiplicador o bot abre MULTUP logo que não há posição aberta — sem pontuação, sem IA na entrada, sem esperar sinal. A IA só acompanha a posição aberta. MULTIPLICADOR · sem vencimento.",
   },
 ];
 
 /**
  * Estratégias compatíveis com cada modo de contrato. Cada modo tem a sua
- * própria lógica de sinal — sem vazamento entre modos: o Multiplicador só
- * usa a IA, o Acumulador só usa faixa de preço, o Dígito só usa dígitos.
+ * própria lógica de sinal — sem vazamento entre modos: o Multiplicador abre
+ * de imediato (sem análise), o Acumulador só usa faixa de preço, o Dígito só usa dígitos.
  */
 export const STRATEGIES_BY_MODE: Record<ContractMode, StrategyId[]> = {
   rise_fall: ["bollinger", "momentum"],
@@ -207,7 +207,7 @@ export function upShareOf(prices: number[]): number {
  * - Acumulador: lookback fixo de 30 ticks (faixa de preço) — a janela de
  *   análise é ignorada (antes, com janela 1–10, o Acumulador nunca entrava,
  *   porque precisa de 20+ pontos).
- * - IA: não há sinal por ticks — a IA decide (ver use-victoria-bot).
+ * - IA: não há sinal por ticks — a entrada é imediata (ver use-victoria-bot).
  */
 export function analyze(
   strategy: StrategyId,
@@ -258,7 +258,7 @@ export function analyze(
       return {
         contractType: null,
         confidence: 0,
-        reason: "A IA (Groq) decide as entradas neste modo",
+        reason: "Entrada imediata no Multiplicador — sem análise",
         duration: 0,
       };
   }

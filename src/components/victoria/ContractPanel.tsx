@@ -303,7 +303,7 @@ export function ContractPanel(props: {
         <p className="text-xs text-muted-foreground border-t pt-3">
           Estratégia ativa:{" "}
           <span className="font-medium text-foreground">
-            {strategy === "ai" ? "IA (Groq) — decide as entradas" : strategy}
+            {strategy === "ai" ? "Entrada imediata — sem análise" : strategy}
           </span>
           . Nenhuma estratégia garante lucro — os resultados passados não preveem os futuros.
         </p>

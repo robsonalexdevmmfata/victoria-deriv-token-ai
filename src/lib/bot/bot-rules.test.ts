@@ -27,18 +27,19 @@ import {
 } from "./modes";
 import {
   canOpenNewTrade,
+  canReopen,
   dailyStopReason,
   DEFAULT_RISK,
   isPaused,
   nextStake,
   pauseUntilMs,
+  REOPEN_DELAY_MS,
   shouldPauseAfterLosses,
   stopReason,
   validateStart,
   withinSchedule,
   type RiskConfig,
 } from "./risk";
-import { aiDecisionAllows } from "./ai";
 import { scoreMarket } from "./scoring";
 import {
   appendNotification,
@@ -488,42 +489,19 @@ describe("mode isolation: each mode has its own signal logic", () => {
     const points = Array.from({ length: 100 }, (_, i) => ({ quote: 100 + i * 0.1, pipSize: 2 }));
     const sig = analyze("ai", points, 10);
     expect(sig.contractType).toBeNull();
-    expect(sig.reason).toMatch(/IA/);
+    expect(sig.reason).toMatch(/Entrada imediata/);
   });
 });
 
-describe("multiplier: the AI decides WHEN to open — always up (MULTUP only)", () => {
-  it("accepts MULTUP only at or above the mode minimum; MULTDOWN never opens", () => {
-    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 92, reason: "" }, 80)).toBe("MULTUP");
-    // Descida nunca abre no Multiplicador — nem com confiança máxima.
-    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 80, reason: "" }, 80)).toBeNull();
-    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 99, reason: "" }, 70)).toBeNull();
-    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 79, reason: "" }, 80)).toBeNull();
-    expect(aiDecisionAllows({ decision: "SKIP", confidence: 99, reason: "" }, 70)).toBeNull();
-    expect(aiDecisionAllows({ decision: "CALL", confidence: 99, reason: "" }, 70)).toBeNull();
-    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 99, reason: "", failed: true }, 70)).toBeNull();
-    expect(aiDecisionAllows(null, 70)).toBeNull();
-  });
-  it("blocks the cycle in Sniper mode when the AI is below 95%", () => {
-    expect(
-      aiDecisionAllows({ decision: "MULTUP", confidence: 94, reason: "" }, OPERATION_MODES.sniper.default),
-    ).toBeNull();
-    expect(
-      aiDecisionAllows({ decision: "MULTUP", confidence: 95, reason: "" }, OPERATION_MODES.sniper.default),
-    ).toBe("MULTUP");
-  });
-  it("repeats AI-decided $1 orders until the daily profit goal (Sniper, 95%)", () => {
+describe("multiplier immediate entry: no AI gate, no score gate (MULTUP only)", () => {
+  it("repeats immediate $1 MULTUP orders until the daily profit goal — no AI, no score", () => {
     const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002, multStopLoss: 0.5 };
     const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.01, dailyLossLimit: 10, scheduleEnabled: false };
-    const modeMin = OPERATION_MODES.sniper.default; // 95
     let dailyPnl = 0;
     let trades = 0;
+    // A entrada é imediata: sem pontuação, sem veredito da IA, sem confiança mínima.
+    // O ciclo do hook: abre MULTUP → fecha em +0,002 → reabre na hora.
     while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
-      const direction = aiDecisionAllows(
-        { decision: "MULTUP", confidence: 96, reason: "Pontuação 91 + momentum de subida" },
-        modeMin,
-      );
-      expect(direction).toBe("MULTUP");
       const params = buildProposalParams({
         mode: "multiplier",
         direction: "CALL",
@@ -539,6 +517,40 @@ describe("multiplier: the AI decides WHEN to open — always up (MULTUP only)", 
     }
     expect(trades).toBe(5); // 5 × $0,002 = $0,01 = meta diária
     expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
+  });
+
+  it("buildProposalParams forces MULTUP even when asked for PUT (always up)", () => {
+    const params = buildProposalParams({
+      mode: "multiplier",
+      direction: "PUT",
+      stake: 1,
+      currency: "USD",
+      symbol: "R_100",
+      contract: DEFAULT_CONTRACT_CONFIG,
+    });
+    expect(params.contract_type).toBe("MULTUP");
+  });
+
+  it("daily loss limit stops the immediate cycle", () => {
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 10, dailyLossLimit: 10, scheduleEnabled: false };
+    let dailyPnl = 0;
+    let trades = 0;
+    // Cada ordem fecha no stop loss de -0,50 (sem recuperação).
+    while (dailyStopReason(r, dailyPnl) === null && trades < 50) {
+      dailyPnl = Math.round((dailyPnl - 0.5) * 10000) / 10000;
+      trades++;
+    }
+    expect(trades).toBe(20); // 20 × -0,50 = -10 = perda máxima do dia
+    expect(dailyStopReason(r, dailyPnl)).toBe("daily_loss_limit");
+  });
+
+  it("reopen delay: 1,5s between close and next open (anti-duplicate)", () => {
+    expect(REOPEN_DELAY_MS).toBe(1500);
+    expect(canReopen(null, 10_000)).toBe(true); // nunca houve fecho
+    expect(canReopen(10_000, 10_000)).toBe(false); // 0ms depois
+    expect(canReopen(10_000, 11_499)).toBe(false); // 1499ms depois
+    expect(canReopen(10_000, 11_500)).toBe(true); // 1500ms depois
+    expect(canReopen(10_000, 15_000)).toBe(true);
   });
 });
 
@@ -790,16 +802,22 @@ describe("quality gates: simultaneous trades and capital protection", () => {
 });
 
 describe("DEMO scenario simulation: full MULT cycle end-to-end", () => {
-  it("AI approves → immediate open → negative waits → +0,002 closes → reopens until goal", () => {
+  it("Immediate open → negative waits → +0,002 closes → reopens until goal (no AI gate)", () => {
     const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002, multStopLoss: 0.5 };
     const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.01, dailyLossLimit: 10, scheduleEnabled: false };
-    const modeMin = OPERATION_MODES.sniper.default; // 95
     let dailyPnl = 0;
     let trades = 0;
-    // 1. A IA aprova (96% ≥ 95%) → abertura imediata, sem confirmações extras.
-    expect(aiDecisionAllows({ decision: "MULTUP", confidence: 96, reason: "Pontuação 91" }, modeMin)).toBe("MULTUP");
-    // 1b. A IA a indicar descida nunca abre no Multiplicador (só para cima).
-    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 99, reason: "Queda" }, modeMin)).toBeNull();
+    // 1. Entrada imediata — sem IA, sem pontuação: a ordem MULTUP abre logo.
+    expect(
+      buildProposalParams({
+        mode: "multiplier",
+        direction: "CALL",
+        stake: 1,
+        currency: "USD",
+        symbol: "R_100",
+        contract: cfg,
+      }).contract_type,
+    ).toBe("MULTUP");
     // 2. Posição negativa (−0,10): o Guardian segura e aguarda a recuperação.
     expect(guardianDecision(-0.1, 0, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("hold");
     // 3. Recupera e bate +0,002 → venda antecipada.
@@ -809,8 +827,6 @@ describe("DEMO scenario simulation: full MULT cycle end-to-end", () => {
     });
     // 4. Ciclo repete até à meta diária de 0,01 (5 × 0,002).
     while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
-      const dir = aiDecisionAllows({ decision: "MULTUP", confidence: 96, reason: "Pontuação 91" }, modeMin);
-      expect(dir).toBe("MULTUP");
       expect(shouldEarlySell(0.002, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
       dailyPnl = Math.round((dailyPnl + 0.002) * 10000) / 10000;
       trades++;

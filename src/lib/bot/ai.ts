@@ -20,9 +20,9 @@ export const AI_COOLDOWN_MS = 8_000;
  * The robot only buys when the AI picks exactly the same contract as the
  * trade that will be placed and is at least as confident as the user's AI
  * minimum. No verdict = no trade.
- * `tradeType` is the contract that will actually be bought (ex.: a momentum
- * CALL becomes MULTUP no modo Multiplicador); quando omitido usa o
- * contractType do sinal.
+ * `tradeType` is the contract that will actually be bought; quando omitido
+ * usa o contractType do sinal. (Usado pelos modos com análise — o
+ * Multiplicador tem entrada imediata e não passa por aqui.)
  */
 export function aiAllows(
   signal: Signal,
@@ -37,24 +37,6 @@ export function aiAllows(
 
 export function canAskAi(lastRejectedAt: number | null, now: number, cooldownMs = AI_COOLDOWN_MS): boolean {
   return lastRejectedAt == null || now - lastRejectedAt >= cooldownMs;
-}
-
-/**
- * Entrada decidida pela IA (modo Multiplicador): a IA é quem decide QUANDO
- * entrar — mas a direção é sempre para cima (MULTUP). Um veredito MULTDOWN
- * (descida) nunca abre ordem: é tratado como SKIP, porque no Multiplicador
- * o bot só abre para cima. Devolve "MULTUP" só quando a IA aprovou a subida
- * com confiança igual ou superior ao mínimo do modo; caso contrário null
- * (sem entrada). Não há sinal por ticks neste caminho.
- */
-export function aiDecisionAllows(
-  verdict: AiVerdict | null,
-  minConfidence: number,
-): "MULTUP" | null {
-  if (!verdict || verdict.failed) return null;
-  if (verdict.decision !== "MULTUP") return null;
-  if (verdict.confidence < minConfidence) return null;
-  return "MULTUP";
 }
 
 export interface MarketSummary {

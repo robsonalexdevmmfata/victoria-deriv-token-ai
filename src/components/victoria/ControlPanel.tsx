@@ -66,13 +66,20 @@ export function ControlPanel({ bot }: { bot: VictoriaBot }) {
           <span
             className={cn(
               "font-semibold",
-              bot.botStatus === "Em operação…" || bot.botStatus === "IA a analisar…"
+              bot.botStatus === "Em operação…" ||
+                bot.botStatus === "IA a analisar…" ||
+                bot.botStatus === "A abrir ordem…" ||
+                bot.botStatus === "Acompanhando posição" ||
+                bot.botStatus === "Meta batida"
                 ? "text-success"
                 : bot.botStatus === "Em pausa (cooldown)" ||
                     bot.botStatus === "Fora do horário" ||
-                    bot.botStatus === "Dados defasados"
+                    bot.botStatus === "Dados defasados" ||
+                    bot.botStatus === "Aguardando recuperação"
                   ? "text-warning"
-                  : "text-muted-foreground",
+                  : bot.botStatus === "Perda do dia atingida"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
             )}
           >
             {bot.botStatus}

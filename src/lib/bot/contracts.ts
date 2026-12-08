@@ -49,7 +49,7 @@ export const CONTRACT_MODES: { id: ContractMode; name: string; description: stri
     id: "multiplier",
     name: "Multiplicador (MULT)",
     description:
-      "Só para cima (MULTUP) — a IA gere a entrada e o fecho. Multiplica o movimento do preço (até ×400 no Volatility 100; o limite varia por símbolo). Vende antecipado quando o lucro atinge a meta. Sem vencimento.",
+      "Só para cima (MULTUP) — entrada imediata, sem análise: abre logo que não há posição aberta. A IA só acompanha a posição (lucro e fecho). Multiplica o movimento do preço (até ×400 no Volatility 100; o limite varia por símbolo). Fecha quando o lucro atinge +0,002. Sem vencimento.",
   },
 ];
 
