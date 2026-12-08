@@ -16,7 +16,11 @@
  *   lista estática abaixo como fallback, e nunca envia um multiplicador fora
  *   da lista válida (o `buildProposalParams` trava o valor).
  * - developers.deriv.com (schemas proposal/sell/contract_update):
- *   ACCU usa `growth_rate` (0.01–0.05) + `limit_order.take_profit`;
+ *   ACCU usa `growth_rate` (0.01–0.05) + `limit_order` (take_profit e
+ *   stop_loss — o schema da proposal aceita ambos para ACCU); valores
+ *   abaixo de 0,01 no limit_order podem não ser aceites — nesses casos o
+ *   fecho é feito pela venda antecipada do próprio bot, que é o mecanismo
+ *   principal;
  *   MULTUP/MULTDOWN usam `multiplier`, `limit_order` (take_profit/stop_loss)
  *   e `cancellation` ("5m"…"60m"); `sell` com `price: 0` vende ao mercado.
  *
@@ -130,8 +134,16 @@ export interface ContractConfig {
   tickDuration: number;
   /** Taxa de crescimento do Acumulador (0.01–0.05). */
   growthRate: number;
-  /** Lucro em USD que fecha o Acumulador (take profit). */
+  /** Lucro em USD que fecha o Acumulador (take profit stop). */
   accuTakeProfit: number;
+  /**
+   * Perda em USD que fecha o Acumulador (margem stop loss). Padrão 0,001:
+   * qualquer tick negativo mínimo já fecha com micro-perda — é o valor
+   * pedido pelo Alex. O fecho é feito pela venda antecipada do bot a cada
+   * tick; no `limit_order` nativo só vai se for >= 0,01 (ver
+   * `buildProposalParams`), como o TP do Multiplicador.
+   */
+  accuStopLoss: number;
   /** Multiplicador (40–4000 conforme o símbolo; R_100: 40–400). */
   multiplier: number;
   /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.002). */
@@ -159,6 +171,7 @@ export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
   tickDuration: 5,
   growthRate: 0.03,
   accuTakeProfit: 1,
+  accuStopLoss: 0.001,
   multiplier: 400,
   multTakeProfit: 0.002,
   multStopLoss: 0.5,
@@ -209,13 +222,25 @@ export function buildProposalParams(args: {
     underlying_symbol: args.symbol,
   };
   switch (args.mode) {
-    case "accumulator":
+    case "accumulator": {
+      // A Deriv aceita stop_loss no limit_order do ACCU (schema da
+      // proposal: limit_order vale para MULTUP, MULTDOWN e ACCU). Mas um
+      // stop muito pequeno (ex.: o padrão 0,001) pode não ser aceite no
+      // limit_order nativo — nesse caso só vai o take profit, e o fecho
+      // pela margem é feito pela venda antecipada do bot a cada tick
+      // (mecanismo principal, igual ao TP de 0,002 do Multiplicador).
+      const stopLoss =
+        args.contract.accuStopLoss >= MIN_LIMIT_TAKE_PROFIT ? args.contract.accuStopLoss : undefined;
       return {
         ...base,
         contract_type: "ACCU",
         growth_rate: args.contract.growthRate,
-        limit_order: { take_profit: args.contract.accuTakeProfit },
+        limit_order: {
+          take_profit: args.contract.accuTakeProfit,
+          ...(stopLoss !== undefined ? { stop_loss: stopLoss } : {}),
+        },
       };
+    }
     case "multiplier": {
       // No Multiplicador só se abre para cima (MULTUP) — a direção recebida
       // é ignorada aqui: última linha de defesa contra uma ordem de descida.

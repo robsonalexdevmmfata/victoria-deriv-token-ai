@@ -276,28 +276,51 @@ export function ContractPanel(props: {
                 Quanto maior a taxa, mais estreita é a faixa — e mais fácil é romper e perder o stake.
               </p>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="accuTakeProfit">Take Profit (USD)</Label>
-              <input
-                id="accuTakeProfit"
-                type="number"
-                inputMode="decimal"
-                min={0.01}
-                step={0.1}
-                value={cfg.accuTakeProfit}
-                onChange={(e) => set({ accuTakeProfit: Number(e.target.value) || 1 })}
-                disabled={disabled}
-                className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
-              />
-              <p className="text-xs text-muted-foreground">
-                O bot vende quando o lucro acumulado atingir este valor. Se a faixa romper antes, perde-se o
-                stake — por isso o bot só entra com a faixa estreita e a volatilidade estável ou a acalmar.
-              </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="accuTakeProfit">Take Profit Stop (USD)</Label>
+                <input
+                  id="accuTakeProfit"
+                  type="number"
+                  inputMode="decimal"
+                  min={0.01}
+                  step={0.1}
+                  value={cfg.accuTakeProfit}
+                  onChange={(e) => set({ accuTakeProfit: Number(e.target.value) || 1 })}
+                  disabled={disabled}
+                  className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Valor máximo de lucro que a IA espera a ordem atingir para fechar pegando o lucro.
+                  Se a faixa romper antes, perde-se o stake — por isso o bot só entra com a faixa
+                  estreita e a volatilidade estável ou a acalmar.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="accuStopLoss">Margem Stop Loss (USD)</Label>
+                <input
+                  id="accuStopLoss"
+                  type="number"
+                  inputMode="decimal"
+                  min={0.001}
+                  step={0.001}
+                  value={cfg.accuStopLoss}
+                  onChange={(e) => set({ accuStopLoss: Number(e.target.value) || 0.001 })}
+                  disabled={disabled}
+                  className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Quando a ordem entrar no vermelho, a IA fecha quando a perda chegar a este valor
+                  (US$ 0,001 por padrão).
+                </p>
+              </div>
             </div>
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="accuEarlySell">Venda antecipada automática</Label>
-                <p className="text-xs text-muted-foreground">Vende ao atingir o Take Profit.</p>
+                <p className="text-xs text-muted-foreground">
+                  Vende ao atingir o Take Profit Stop ou a Margem Stop Loss.
+                </p>
               </div>
               <Switch id="accuEarlySell" checked={cfg.earlySell} onCheckedChange={(v) => set({ earlySell: v })} disabled={disabled} />
             </div>

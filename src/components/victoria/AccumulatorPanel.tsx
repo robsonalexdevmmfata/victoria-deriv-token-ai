@@ -250,8 +250,9 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
                 : "Liga o bot para a Victoria IA analisar só este ativo e entrar quando a faixa estiver estreita."}
             </p>
             <p className="mt-2 text-xs text-muted-foreground">
-              Crescimento {(growthRate * 100).toFixed(0)}% por tick · Take Profit +
-              {bot.contractCfg.accuTakeProfit.toFixed(2)} USD · se a faixa romper, perde-se o stake.
+              Crescimento {(growthRate * 100).toFixed(0)}% por tick · TP Stop +
+              {bot.contractCfg.accuTakeProfit.toFixed(2)} USD · Margem Stop Loss -
+              {bot.contractCfg.accuStopLoss.toFixed(3)} USD · se a faixa romper, perde-se o stake.
             </p>
           </div>
         ) : (
@@ -304,8 +305,10 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
               <dd className="text-right tabular-nums">
                 {open.maxPayout != null ? `$${open.maxPayout.toFixed(2)}` : "—"}
               </dd>
-              <dt className="text-muted-foreground">Take Profit</dt>
+              <dt className="text-muted-foreground">TP Stop</dt>
               <dd className="text-right tabular-nums">+{bot.contractCfg.accuTakeProfit.toFixed(2)} USD</dd>
+              <dt className="text-muted-foreground">Margem Stop Loss</dt>
+              <dd className="text-right tabular-nums">-{bot.contractCfg.accuStopLoss.toFixed(3)} USD</dd>
               <dt className="text-muted-foreground">Distância à barreira</dt>
               <dd
                 className={cn(
@@ -349,7 +352,9 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
         <p className="text-xs text-muted-foreground">
           O Acumulador cresce {(growthRate * 100).toFixed(0)}% por tick enquanto o preço fica dentro da faixa.
           Se o preço tocar numa barreira, o contrato perde o stake — o bot só entra com a faixa estreita e a
-          volatilidade estável ou a acalmar, e vende ao atingir o take profit.
+          volatilidade estável ou a acalmar, e vende ao atingir o TP Stop (+
+          {bot.contractCfg.accuTakeProfit.toFixed(2)} USD) ou a Margem Stop Loss (-
+          {bot.contractCfg.accuStopLoss.toFixed(3)} USD).
         </p>
       </CardContent>
     </Card>

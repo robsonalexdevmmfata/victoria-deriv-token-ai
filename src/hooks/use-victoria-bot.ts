@@ -573,9 +573,11 @@ export function useVictoriaBot() {
             }
           } else if (tracked.mode === "accumulator") {
             const { contractCfg: cc } = cfgRef.current;
-            if (shouldEarlySell(profit, tracked.takeProfit, null, cc.earlySell) && Date.now() >= tracked.sellRetryAt) {
+            if (shouldEarlySell(profit, tracked.takeProfit, tracked.stopLoss, cc.earlySell) && Date.now() >= tracked.sellRetryAt) {
               tracked.sellRequested = true;
-              tracked.closeReason = "take_profit";
+              // Distingue o motivo: perda na margem stop loss ou lucro no TP Stop.
+              tracked.closeReason =
+                tracked.stopLoss != null && profit <= -tracked.stopLoss ? "stop_loss" : "take_profit";
               void sellContract(id).then((ok) => {
                 if (!ok) {
                   tracked.sellRequested = false;
@@ -606,11 +608,17 @@ export function useVictoriaBot() {
       lastWasLossRef.current = lost;
       setBusyBoth(false);
       const closeReason = tracked.closeReason;
+      // No Acumulador os rótulos usam os valores do ACCU (TP Stop e Margem
+      // Stop Loss); no Multiplicador mantêm os valores de sempre.
       const closeLabel =
         closeReason === "take_profit"
-          ? "Atingiu +0,002"
+          ? tracked.mode === "accumulator"
+            ? `TP Stop +${(tracked.takeProfit ?? 0).toFixed(2)}`
+            : "Atingiu +0,002"
           : closeReason === "stop_loss"
-            ? "Stop loss -0,50"
+            ? tracked.mode === "accumulator"
+              ? `Margem Stop Loss -${(tracked.stopLoss ?? 0).toFixed(3)}`
+              : "Stop loss -0,50"
             : closeReason === "trailing_stop"
               ? "Trailing stop"
               : closeReason === "momentum_loss"
@@ -708,7 +716,7 @@ export function useVictoriaBot() {
       if (!b) throw new Error("Compra não confirmada");
       const maxPayout = prop.proposal.contract_details?.maximum_payout ?? null;
       const tp = cm === "multiplier" ? cc.multTakeProfit : cm === "accumulator" ? cc.accuTakeProfit : null;
-      const sl = cm === "multiplier" ? cc.multStopLoss : null;
+      const sl = cm === "multiplier" ? cc.multStopLoss : cm === "accumulator" ? cc.accuStopLoss : null;
       openContractsRef.current.set(b.contract_id, {
         stake: b.buy_price,
         mode: cm,
@@ -933,6 +941,7 @@ export function useVictoriaBot() {
           } = {};
           if (cm === "accumulator") {
             contractInfo.takeProfit = cc.accuTakeProfit;
+            contractInfo.stopLoss = cc.accuStopLoss;
             contractInfo.growthRate = cc.growthRate;
           }
           const verdict = await confirmTrade({
