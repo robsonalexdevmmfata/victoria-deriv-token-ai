@@ -57,6 +57,12 @@ import {
   passesFilter,
   STRATEGIES_BY_MODE,
 } from "./strategies";
+import {
+  accumulatorBarriers,
+  accumulatorProgress,
+  accumulatorTicksElapsed,
+  analysisScopeForMode,
+} from "./accumulator";
 
 const risk: RiskConfig = {
   stake: 1,
@@ -898,5 +904,83 @@ describe("notification center (open/close alerts, local history)", () => {
     expect(loadNotifications(storage)).toEqual(list);
     expect(loadNotifications({ getItem: () => "not json", setItem: () => {} })).toEqual([]);
     expect(loadNotifications({ getItem: () => null, setItem: () => {} })).toEqual([]);
+  });
+});
+
+describe("accumulator chart + single-symbol analysis scope (ACCU)", () => {
+  it("analysis scope is always exactly one symbol — accumulator never scans all Volatility", () => {
+    for (const mode of ["rise_fall", "digit", "accumulator", "multiplier"] as const) {
+      const scope = analysisScopeForMode(mode, "R_100");
+      expect(scope.symbols).toEqual(["R_100"]);
+    }
+    const accu = analysisScopeForMode("accumulator", "R_75");
+    expect(accu.symbols).toEqual(["R_75"]);
+    expect(accu.label).toContain("R_75");
+    expect(accu.label).not.toContain("R_100");
+  });
+
+  it("barriers are entry ± growth rate (3% on R_100)", () => {
+    const b = accumulatorBarriers(1000, 0.03);
+    expect(b.low).toBeCloseTo(970, 9);
+    expect(b.high).toBeCloseTo(1030, 9);
+    expect(b.halfRange).toBeCloseTo(30, 9);
+  });
+
+  it("clamps an out-of-range growth rate to 1–5%", () => {
+    expect(accumulatorBarriers(1000, 0.5).high).toBeCloseTo(1050, 9);
+    expect(accumulatorBarriers(1000, 0).low).toBeCloseTo(990, 9);
+  });
+
+  it("progress: growth %, distance to barrier and progress to take profit", () => {
+    const p = accumulatorProgress({
+      entrySpot: 1000,
+      stake: 1,
+      growthRate: 0.03,
+      takeProfit: 1,
+      currentQuote: 1010,
+      pnl: 0.5,
+      ticksElapsed: 10,
+    });
+    expect(p.growthPct).toBeCloseTo(50, 9);
+    expect(p.progressToTp).toBeCloseTo(0.5, 9);
+    // Preço a 1010: a 20 da barreira superior (1030) e a 40 da inferior — a mais próxima é a superior.
+    expect(p.nearestBarrier).toBe("high");
+    expect(p.distanceToBarrierPct).toBeCloseTo((20 / 30) * 100, 9);
+    expect(p.atRisk).toBe(false);
+    expect(p.breached).toBe(false);
+  });
+
+  it("flags at-risk when the price is within 25% of the half-range from a barrier", () => {
+    const p = accumulatorProgress({
+      entrySpot: 1000,
+      stake: 1,
+      growthRate: 0.03,
+      takeProfit: 1,
+      currentQuote: 1025,
+      pnl: 0.8,
+      ticksElapsed: 20,
+    });
+    expect(p.atRisk).toBe(true);
+    expect(p.breached).toBe(false);
+  });
+
+  it("flags breached when the price leaves the range", () => {
+    const p = accumulatorProgress({
+      entrySpot: 1000,
+      stake: 1,
+      growthRate: 0.03,
+      takeProfit: 1,
+      currentQuote: 1031,
+      pnl: -1,
+      ticksElapsed: 5,
+    });
+    expect(p.breached).toBe(true);
+    expect(p.distanceToBarrierPct).toBe(0);
+  });
+
+  it("counts ticks elapsed since the order opened", () => {
+    const ticks = [{ epoch: 100 }, { epoch: 101 }, { epoch: 102 }, { epoch: 103 }];
+    expect(accumulatorTicksElapsed(ticks, 101_000)).toBe(3);
+    expect(accumulatorTicksElapsed(ticks, 200_000)).toBe(0);
   });
 });

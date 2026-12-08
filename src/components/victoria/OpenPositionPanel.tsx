@@ -15,8 +15,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
  */
 export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
   const open = bot.trades.filter((t) => t.status === "OPEN");
-  const takeProfit = bot.contractCfg.multTakeProfit;
-  const stopLoss = bot.contractCfg.multStopLoss;
   const updatedAt = bot.openPositionUpdatedAt;
   return (
     <Card>
@@ -47,12 +45,23 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
         ) : (
           open.map((t) => {
             const pnl = t.pnl ?? 0;
-            const floor = guardianFloor(t.peakProfit, {
-              takeProfit,
-              trailingEnabled: bot.contractCfg.multTrailingEnabled,
-              trailingTrigger: bot.contractCfg.multTrailingTrigger,
-              trailingGiveback: bot.contractCfg.multTrailingGiveback,
-            });
+            // Cada modo mostra os seus próprios números: o Acumulador mostra
+            // taxa de crescimento e take profit do ACCU; o Multiplicador
+            // mostra multiplicador, TP/SL e trailing stop. Antes, uma ordem
+            // de Acumulador aparecia com "×400" e TP/SL do Multiplicador.
+            const isAccu = t.mode === "accumulator";
+            const isMult = t.mode === "multiplier";
+            const takeProfit = isAccu ? bot.contractCfg.accuTakeProfit : bot.contractCfg.multTakeProfit;
+            const stopLoss = bot.contractCfg.multStopLoss;
+            const floor = isMult
+              ? guardianFloor(t.peakProfit, {
+                  takeProfit,
+                  stopLoss: bot.contractCfg.multStopLoss,
+                  trailingEnabled: bot.contractCfg.multTrailingEnabled,
+                  trailingTrigger: bot.contractCfg.multTrailingTrigger,
+                  trailingGiveback: bot.contractCfg.multTrailingGiveback,
+                })
+              : null;
             return (
               <div key={t.id} className="rounded-xl border p-3">
                 <div className="flex items-end justify-between gap-2">
@@ -73,26 +82,55 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
                 <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
                   <dt className="text-muted-foreground">Valor investido</dt>
                   <dd className="text-right tabular-nums">${t.stake.toFixed(2)}</dd>
-                  <dt className="text-muted-foreground">Multiplicador</dt>
-                  <dd className="text-right tabular-nums">×{bot.contractCfg.multiplier}</dd>
+                  {isAccu ? (
+                    <>
+                      <dt className="text-muted-foreground">Crescimento por tick</dt>
+                      <dd className="text-right tabular-nums">
+                        {(bot.contractCfg.growthRate * 100).toFixed(0)}%
+                      </dd>
+                      <dt className="text-muted-foreground">Payout máximo</dt>
+                      <dd className="text-right tabular-nums">
+                        {t.maxPayout != null ? `$${t.maxPayout.toFixed(2)}` : "—"}
+                      </dd>
+                    </>
+                  ) : isMult ? (
+                    <>
+                      <dt className="text-muted-foreground">Multiplicador</dt>
+                      <dd className="text-right tabular-nums">×{bot.contractCfg.multiplier}</dd>
+                    </>
+                  ) : null}
                   <dt className="text-muted-foreground">Melhor lucro atingido</dt>
                   <dd className="text-right tabular-nums">+{t.peakProfit.toFixed(3)} USD</dd>
                   <dt className="text-muted-foreground">Valor de venda</dt>
                   <dd className="text-right tabular-nums">
                     {t.sellPrice != null ? `$${t.sellPrice.toFixed(3)}` : "—"}
                   </dd>
-                  <dt className="text-muted-foreground">Take Profit</dt>
-                  <dd className="text-right tabular-nums">+{takeProfit.toFixed(3)} USD</dd>
-                  <dt className="text-muted-foreground">Stop Loss</dt>
-                  <dd className="text-right tabular-nums">-{stopLoss.toFixed(2)} USD</dd>
-                  <dt className="text-muted-foreground">Piso do trailing stop</dt>
-                  <dd className="text-right tabular-nums">
-                    {bot.contractCfg.multTrailingEnabled
-                      ? floor != null
-                        ? `+${floor.toFixed(3)} USD`
-                        : "ainda não ativado"
-                      : "desativado"}
-                  </dd>
+                  {(isAccu || isMult) && (
+                    <>
+                      <dt className="text-muted-foreground">Take Profit</dt>
+                      <dd className="text-right tabular-nums">+{takeProfit.toFixed(3)} USD</dd>
+                    </>
+                  )}
+                  {isMult && (
+                    <>
+                      <dt className="text-muted-foreground">Stop Loss</dt>
+                      <dd className="text-right tabular-nums">-{stopLoss.toFixed(2)} USD</dd>
+                      <dt className="text-muted-foreground">Piso do trailing stop</dt>
+                      <dd className="text-right tabular-nums">
+                        {bot.contractCfg.multTrailingEnabled
+                          ? floor != null
+                            ? `+${floor.toFixed(3)} USD`
+                            : "ainda não ativado"
+                          : "desativado"}
+                      </dd>
+                    </>
+                  )}
+                  {isAccu && (
+                    <>
+                      <dt className="text-muted-foreground">Se a faixa romper</dt>
+                      <dd className="text-right">perde-se o stake</dd>
+                    </>
+                  )}
                   <dt className="text-muted-foreground">Venda antecipada</dt>
                   <dd className="text-right">
                     {t.soldEarly ? "a vender…" : bot.contractCfg.earlySell ? "ativa" : "desativada"}
@@ -109,7 +147,9 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
           })
         )}
         <p className="text-xs text-muted-foreground">
-          No negativo o bot aguarda a recuperação; fecha ao atingir +0,002 USD ou o Stop Loss de −0,50 USD.
+          {open.some((t) => t.mode === "accumulator")
+            ? "Acumulador: cresce por tick dentro da faixa; se a faixa romper, perde-se o stake. Vende ao atingir o take profit."
+            : "No negativo o bot aguarda a recuperação; fecha ao atingir +0,002 USD ou o Stop Loss de −0,50 USD."}
         </p>
       </CardContent>
     </Card>

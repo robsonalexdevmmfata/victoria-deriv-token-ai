@@ -64,6 +64,16 @@ export function ContractPanel(props: {
           ))}
         </div>
 
+        {/* Acumulador: o gráfico próprio abre quando se clica no modo. */}
+        {mode === "accumulator" && (
+          <p className="rounded-lg border border-primary/40 bg-primary/10 p-3 text-xs text-foreground">
+            <span className="font-semibold">Gráfico do Acumulador ativo:</span> ao selecionar este modo, o
+            gráfico de mercado passa a ser o gráfico do Acumulador — preço, faixa (barreiras) e a ordem
+            aberta, tudo no mesmo painel. A IA analisa só o ativo selecionado, sem varrer os outros
+            Volatility.
+          </p>
+        )}
+
         {/* Duração em ticks: Rise/Fall */}
         {mode === "rise_fall" && (
           <div className="space-y-2">

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { AccumulatorPanel } from "@/components/victoria/AccumulatorPanel";
 import { ChatBubble } from "@/components/victoria/ChatBubble";
 import { ConnectionHeader } from "@/components/victoria/ConnectionHeader";
 import { ContractPanel } from "@/components/victoria/ContractPanel";
@@ -51,8 +52,18 @@ function Index() {
       */}
       <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[1fr_380px]">
         <div className="contents min-w-0 lg:block lg:space-y-4">
+          {/*
+            Modo Acumulador: o gráfico geral dá lugar ao gráfico próprio do
+            Acumulador — preço do símbolo do acumulador, faixa (barreiras) e
+            a ordem aberta dele no mesmo painel. Nos outros modos continua
+            o gráfico de mercado geral.
+          */}
           <div className="order-4">
-            <MarketPanel bot={bot} />
+            {bot.contractMode === "accumulator" ? (
+              <AccumulatorPanel bot={bot} />
+            ) : (
+              <MarketPanel bot={bot} />
+            )}
           </div>
           <div className="order-3">
             <DecisionLog bot={bot} />

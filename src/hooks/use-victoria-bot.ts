@@ -59,6 +59,7 @@ import {
   type RiskConfig,
 } from "@/lib/bot/risk";
 import { aiAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
+import { analysisScopeForMode } from "@/lib/bot/accumulator";
 import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
 import { guardianDecision, type CloseReason } from "@/lib/bot/guardian";
 import {
@@ -228,6 +229,16 @@ export function useVictoriaBot() {
   // --- tipo de contrato (Rise/Fall, Dígito, Acumulador, Multiplicador)
   const [contractMode, setContractModeState] = useState<ContractMode>("rise_fall");
   const [contractCfg, setContractCfg] = useState<ContractConfig>(DEFAULT_CONTRACT_CONFIG);
+
+  // --- escopo de análise: UM símbolo de cada vez, sempre.
+  // No Acumulador é regra explícita: a estratégia, os ticks subscritos e a
+  // IA analisam SÓ o símbolo do acumulador selecionado — nunca os outros
+  // Volatility ao mesmo tempo. (O socket só subscreve `symbol`; isto torna
+  // a regra visível no painel e testável em `accumulator.ts`.)
+  const analysisScope = useMemo(
+    () => analysisScopeForMode(contractMode, symbol),
+    [contractMode, symbol],
+  );
 
   // --- bot
   const [running, setRunning] = useState(false);
@@ -922,6 +933,11 @@ export function useVictoriaBot() {
               symbol: symbolRef.current,
               strategy: s,
               mode: cm,
+              // Acumulador: a IA analisa SÓ este símbolo — o scope vai no
+              // pedido e o prompt do servidor proíbe outros Volatility.
+              ...(cm === "accumulator"
+                ? { scope: `Só ${symbolRef.current} — não analisar outros Volatility` }
+                : {}),
               tradeType,
               signal: {
                 contractType: signal.contractType,
@@ -1342,6 +1358,15 @@ export function useVictoriaBot() {
       }
       return "A abrir ordem…";
     }
+    if (contractMode === "accumulator") {
+      // Acumulador: ou está a crescer dentro da faixa, ou à procura da faixa estreita.
+      if (openTrade) {
+        const p = openTrade.pnl;
+        return p != null && p < 0 ? "Acumulador aberto — a recuperar" : "Acumulador a crescer";
+      }
+      if (aiThinking) return "IA a analisar o Acumulador…";
+      return "À procura de faixa estreita";
+    }
     if (aiThinking) return "IA a analisar…";
     return "À procura de sinal";
   }, [running, stopKind, pausedUntil, inSchedule, ticksStale, busy, aiThinking, contractMode, openTrade]);
@@ -1355,6 +1380,8 @@ export function useVictoriaBot() {
       roboEmExecucao: running,
       estadoBot: botStatus,
       ativo: symbol,
+      /** Escopo de análise: um só símbolo — no Acumulador, só o símbolo do acumulador. */
+      escopoAnalise: analysisScope.label,
       modoOperacao: operationMode,
       estrategia: strategy,
       confiancaMinima: minConfidence,
@@ -1382,6 +1409,7 @@ export function useVictoriaBot() {
       running,
       botStatus,
       symbol,
+      analysisScope,
       operationMode,
       strategy,
       minConfidence,
@@ -1421,6 +1449,7 @@ export function useVictoriaBot() {
     symbol,
     setSymbol,
     ticks,
+    analysisScope,
     lastTickAt,
     ticksStale,
     strategy,

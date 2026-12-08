@@ -10,6 +10,11 @@ const inputSchema = z.object({
   strategy: z.string().max(40),
   /** Modo de contrato selecionado no painel (opcional: chamadas antigas sem modo usam rise_fall). */
   mode: z.enum(["rise_fall", "digit", "accumulator", "multiplier"]).optional().default("rise_fall"),
+  /**
+   * Escopo de análise: no modo Acumulador é "Só <símbolo>" — a IA analisa
+   * SÓ esse símbolo e nunca os outros Volatility. Noutros modos é omitido.
+   */
+  scope: z.string().max(80).optional(),
   /** Contrato que será realmente comprado (ex.: CALL vira MULTUP no modo Multiplicador). */
   tradeType: contract.optional(),
   signal: z.object({
@@ -56,6 +61,9 @@ Recebes um sinal de uma estratégia estatística e os ticks mais recentes. A tua
 - Considera: tendência recente (ups/downs), volatilidade (avgAbsMove), distribuição de dígitos (evenShare, lastDigits),
   sequência de derrotas recentes (consecutiveLosses) e resultados anteriores do mesmo tipo de contrato.
 - Para CALL/PUT a duração é em ticks; para DIGITEVEN/DIGITODD é 1 tick.
+- ESCOPO: analisa SEMPRE só o símbolo enviado no campo symbol — nunca outros índices de volatilidade.
+  No modo Acumulador (mode = "accumulator") o campo scope diz "Só <símbolo>": analisa só esse ativo,
+  com os ticks enviados no campo market. Não compares nem sugiras outros Volatility.
 - Para ACCU (Acumulador): não há direção — o contrato ganha enquanto o preço fica dentro da faixa e perde TODO o
   stake se a faixa romper. Aprova só com volatilidade baixa e faixa estreita; com volatilidade alta, SKIP.
 - Para MULTUP (Multiplicador): a direção é a do sinal; o contrato fecha no take profit/stop loss ou por
