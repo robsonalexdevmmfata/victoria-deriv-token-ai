@@ -63,6 +63,7 @@ import {
   accumulatorTicksElapsed,
   analysisScopeForMode,
 } from "./accumulator";
+import { chartYDomain } from "./chart";
 
 const risk: RiskConfig = {
   stake: 1,
@@ -982,5 +983,38 @@ describe("accumulator chart + single-symbol analysis scope (ACCU)", () => {
     const ticks = [{ epoch: 100 }, { epoch: 101 }, { epoch: 102 }, { epoch: 103 }];
     expect(accumulatorTicksElapsed(ticks, 101_000)).toBe(3);
     expect(accumulatorTicksElapsed(ticks, 200_000)).toBe(0);
+  });
+});
+
+describe("chart Y domain: current price and series min/max always in frame", () => {
+  it("includes the current price even when it is outside the series range", () => {
+    const [lo, hi] = chartYDomain([100, 101, 102, 103], 2);
+    expect(lo).toBeLessThan(100);
+    expect(hi).toBeGreaterThan(103);
+    // Preço atual fora da série (ex.: último tick a 105) tem de caber.
+    const [lo2, hi2] = chartYDomain([100, 101, 102, 103, 105], 2);
+    expect(lo2).toBeLessThan(100);
+    expect(hi2).toBeGreaterThan(105);
+  });
+
+  it("includes the accumulator barriers (band wider than the series)", () => {
+    // Série estreita (100–101) dentro da faixa 97–103: o domínio cobre a faixa.
+    const [lo, hi] = chartYDomain([100, 100.5, 101, 97, 103], 2);
+    expect(lo).toBeLessThan(97);
+    expect(hi).toBeGreaterThan(103);
+    // Folga curta: sem espaço vazio excessivo acima da linha.
+    expect(hi - 103).toBeLessThan((103 - 97) * 0.2);
+    expect(97 - lo).toBeLessThan((103 - 97) * 0.2);
+  });
+
+  it("opens a flat series ±1 pip so the line never sits on the min label", () => {
+    const [lo, hi] = chartYDomain([473.37, 473.37, 473.37], 2);
+    expect(lo).toBeCloseTo(473.36, 9);
+    expect(hi).toBeCloseTo(473.38, 9);
+  });
+
+  it("falls back to a safe domain with no finite values", () => {
+    expect(chartYDomain([], 2)).toEqual([0, 1]);
+    expect(chartYDomain([Number.NaN], 2)).toEqual([0, 1]);
   });
 });

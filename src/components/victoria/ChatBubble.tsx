@@ -97,7 +97,7 @@ export function ChatBubble({ bot }: { bot: VictoriaBot }) {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-glow transition-transform hover:scale-105"
+          className="fixed bottom-4 right-4 z-50 flex h-12 w-12 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground shadow-glow transition-transform hover:scale-105 sm:h-auto sm:w-auto sm:px-4 sm:py-3"
           aria-label="Abrir chat da Victoria IA"
         >
           <MessageCircle className="size-5" />

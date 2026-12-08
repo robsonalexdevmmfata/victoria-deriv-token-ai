@@ -21,22 +21,31 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
 
   return (
     <header className="rounded-2xl border bg-card/80 p-4 backdrop-blur md:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="grid size-10 place-items-center rounded-xl bg-primary text-lg font-bold text-primary-foreground shadow-glow">
+      {/*
+        Linha do título: logo + título (flexível) e os botões de tema e
+        notificações (fixos, sem quebrar para a segunda linha). As pílulas
+        de estado e saldos vão para a linha de baixo no celular e voltam
+        para a mesma linha no desktop, quando há largura.
+      */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-lg font-bold text-primary-foreground shadow-glow">
             V
           </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">
+          <div className="min-w-0">
+            <h1 className="truncate text-xl font-bold tracking-tight">
               Victoria <span className="text-primary">IA</span>
             </h1>
-            <p className="text-xs text-muted-foreground">Robô de negociação de ticks · Deriv</p>
+            <p className="truncate text-xs text-muted-foreground">Robô de negociação de ticks · Deriv</p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2">
           <ThemeToggle />
           <NotificationCenter bot={bot} />
+        </div>
+
+        <div className="flex w-full flex-wrap items-center gap-3 lg:w-auto">
           <StatusPill status={bot.status} ping={bot.ping} mode={bot.mode} />
           <BalancePill
             label="Saldo Demo"

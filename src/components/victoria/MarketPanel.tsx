@@ -1,9 +1,18 @@
 import { ArrowDownRight, ArrowUpRight, Minus } from "lucide-react";
-import { Line, LineChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SYNTHETIC_SYMBOLS } from "@/lib/deriv/symbols";
+import { chartYDomain } from "@/lib/bot/chart";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -17,7 +26,24 @@ export function MarketPanel({ bot }: { bot: VictoriaBot }) {
     i,
     quote: t.quote,
     up: i > 0 ? t.quote >= view[i - 1]!.quote : true,
+    time:
+      t.epoch > 0
+        ? new Date(t.epoch * 1000).toLocaleTimeString("pt-PT", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+          })
+        : "",
   }));
+  // Escala do eixo Y: inclui SEMPRE o preço atual e o min/max da série no
+  // mesmo frame, com folga curta — o preço nunca fica fora da escala.
+  const [yMin, yMax] = chartYDomain(
+    [...data.map((d) => d.quote), ...(last ? [last.quote] : [])],
+    pip,
+  );
+  // Rótulos do eixo X: ~6 horários (tick/hora) ao longo da série.
+  const xInterval = Math.max(0, Math.ceil(data.length / 6) - 1);
 
   return (
     <Card className="bg-card/80">
@@ -40,10 +66,10 @@ export function MarketPanel({ bot }: { bot: VictoriaBot }) {
         </Select>
       </CardHeader>
       <CardContent>
-        <div className="mb-3 flex items-end gap-3">
+        <div className="mb-3 flex flex-wrap items-end gap-3">
           <div
             className={cn(
-              "tabular text-4xl font-bold tracking-tight transition-colors",
+              "tabular text-4xl font-bold tracking-normal transition-colors",
               dir > 0 ? "text-success" : dir < 0 ? "text-destructive" : "text-foreground",
             )}
           >
@@ -64,14 +90,24 @@ export function MarketPanel({ bot }: { bot: VictoriaBot }) {
           {data.length > 1 ? (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                <XAxis
+                  dataKey="time"
+                  interval={xInterval}
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 10, fontFamily: "var(--font-mono)", letterSpacing: 0 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
                 <YAxis
-                  domain={["auto", "auto"]}
+                  domain={[yMin, yMax]}
                   orientation="right"
-                  tick={{ fill: "var(--muted-foreground)", fontSize: 10, fontFamily: "var(--font-mono)" }}
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 10, fontFamily: "var(--font-mono)", letterSpacing: 0 }}
                   tickFormatter={(v: number) => v.toFixed(pip)}
+                  tickCount={5}
                   width={64}
                   axisLine={false}
                   tickLine={false}
+                  allowDataOverflow={false}
                 />
                 <Tooltip
                   contentStyle={{
@@ -81,7 +117,7 @@ export function MarketPanel({ bot }: { bot: VictoriaBot }) {
                     fontFamily: "var(--font-mono)",
                     fontSize: 12,
                   }}
-                  labelFormatter={() => ""}
+                  labelFormatter={(label: string) => label}
                   formatter={(v: number) => [v.toFixed(pip), "Preço"]}
                 />
                 <Line

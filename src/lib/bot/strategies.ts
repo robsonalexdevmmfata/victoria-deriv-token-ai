@@ -26,7 +26,7 @@ export const STRATEGIES: { id: StrategyId; name: string; description: string }[]
     id: "accumulator",
     name: "Faixa Estreita (Acumulador)",
     description:
-      "Entra quando o preço está parado numa faixa estreita e a volatilidade está a acalmar — ideal para o ACCU crescer tick a tick. ACUMULADOR · faixa de preço, sem ticks.",
+      "Entra quando o preço está parado numa faixa estreita e a volatilidade está a acalmar — ideal para o ACCU crescer tick a tick.",
   },
   {
     id: "ai",
@@ -267,6 +267,11 @@ export function analyze(
 /** Only trade when the filter's confidence meets the user's minimum. */
 export function passesFilter(signal: Signal, minConfidence: number): boolean {
   return signal.contractType !== null && signal.confidence >= minConfidence;
+}
+
+/** Nome da estratégia em pt-BR (nunca o id cru, ex.: "accumulator"). */
+export function strategyLabel(id: StrategyId): string {
+  return STRATEGIES.find((s) => s.id === id)?.name ?? id;
 }
 
 export function contractLabel(type: ContractType | string): string {

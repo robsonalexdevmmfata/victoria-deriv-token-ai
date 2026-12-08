@@ -1,5 +1,15 @@
 import { ArrowDownRight, ArrowUpRight, Minus, TrendingUp } from "lucide-react";
-import { Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, YAxis } from "recharts";
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceArea,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { symbolName } from "@/lib/deriv/symbols";
@@ -8,6 +18,7 @@ import {
   accumulatorProgress,
   accumulatorTicksElapsed,
 } from "@/lib/bot/accumulator";
+import { chartYDomain } from "@/lib/bot/chart";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -28,7 +39,19 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
   const prev = view[view.length - 2];
   const dir = last && prev ? Math.sign(last.quote - prev.quote) : 0;
   const pip = last?.pipSize ?? 2;
-  const data = view.map((t, i) => ({ i, quote: t.quote }));
+  const data = view.map((t, i) => ({
+    i,
+    quote: t.quote,
+    time:
+      t.epoch > 0
+        ? new Date(t.epoch * 1000).toLocaleTimeString("pt-PT", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+          })
+        : "",
+  }));
 
   // Ordem aberta do Acumulador (só há uma de cada vez — maxOpenTrades trava).
   const open =
@@ -54,6 +77,28 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
   const tpPct = progress ? Math.min(100, progress.progressToTp * 100) : 0;
   const openedFor = open ? Math.max(0, Math.floor((Date.now() - open.time) / 1000)) : 0;
 
+  /*
+   * Faixa do gráfico: com ordem aberta, as barreiras reais da entrada;
+   * sem ordem, a faixa projetada à volta do preço atual (entrada ×
+   * (1 ± growthRate)) — a faixa desenha-se sempre, nunca só em texto.
+   * Escala do eixo Y: inclui SEMPRE o preço atual, o min/max da série e
+   * as barreiras no mesmo frame, com folga curta — o preço nunca fica
+   * fora da escala nem a linha mergulha abaixo do rótulo mínimo, e não
+   * sobra espaço vazio excessivo acima da linha.
+   */
+  const band = barriers ?? (last ? accumulatorBarriers(last.quote, growthRate) : null);
+  const bandProjected = barriers == null;
+  const [yMin, yMax] = chartYDomain(
+    [
+      ...data.map((d) => d.quote),
+      ...(band ? [band.low, band.high, band.entry] : []),
+      ...(last ? [last.quote] : []),
+    ],
+    pip,
+  );
+  // Rótulos do eixo X: ~6 horários (tick/hora) ao longo da série.
+  const xInterval = Math.max(0, Math.ceil(data.length / 6) - 1);
+
   return (
     <Card className="bg-card/80">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
@@ -70,10 +115,10 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
         </span>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="mb-1 flex items-end gap-3">
+        <div className="mb-1 flex flex-wrap items-end gap-3">
           <div
             className={cn(
-              "tabular text-4xl font-bold tracking-tight transition-colors",
+              "tabular text-4xl font-bold tracking-normal transition-colors",
               dir > 0 ? "text-success" : dir < 0 ? "text-destructive" : "text-foreground",
             )}
           >
@@ -98,9 +143,10 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
             )}
             {last && prev ? (last.quote - prev.quote).toFixed(pip) : "0"}
           </div>
-          {barriers && (
-            <div className="mb-1 hidden text-xs text-muted-foreground sm:block">
-              Faixa {barriers.low.toFixed(pip)} – {barriers.high.toFixed(pip)}
+          {band && (
+            <div className="mb-1 text-xs text-muted-foreground">
+              {bandProjected ? "Faixa projetada" : "Faixa"} {band.low.toFixed(pip)} –{" "}
+              {band.high.toFixed(pip)}
             </div>
           )}
         </div>
@@ -109,14 +155,24 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
           {data.length > 1 ? (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                <XAxis
+                  dataKey="time"
+                  interval={xInterval}
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 10, fontFamily: "var(--font-mono)", letterSpacing: 0 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
                 <YAxis
-                  domain={["auto", "auto"]}
+                  domain={[yMin, yMax]}
                   orientation="right"
-                  tick={{ fill: "var(--muted-foreground)", fontSize: 10, fontFamily: "var(--font-mono)" }}
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 10, fontFamily: "var(--font-mono)", letterSpacing: 0 }}
                   tickFormatter={(v: number) => v.toFixed(pip)}
+                  tickCount={5}
                   width={64}
                   axisLine={false}
                   tickLine={false}
+                  allowDataOverflow={false}
                 />
                 <Tooltip
                   contentStyle={{
@@ -126,29 +182,47 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
                     fontFamily: "var(--font-mono)",
                     fontSize: 12,
                   }}
-                  labelFormatter={() => ""}
+                  labelFormatter={(label: string) => label}
                   formatter={(v: number) => [v.toFixed(pip), "Preço"]}
                 />
-                {barriers && (
+                {band && (
                   <>
+                    <ReferenceArea
+                      y1={band.low}
+                      y2={band.high}
+                      fill="var(--primary)"
+                      fillOpacity={0.07}
+                      stroke="none"
+                    />
                     <ReferenceLine
-                      y={barriers.high}
+                      y={band.high}
                       stroke="var(--destructive)"
                       strokeDasharray="5 4"
-                      label={{ value: "Barreira ↑", position: "insideTopLeft", fontSize: 10, fill: "var(--destructive)" }}
+                      label={{ value: bandProjected ? "Faixa ↑" : "Barreira ↑", position: "insideTopLeft", fontSize: 10, fill: "var(--destructive)" }}
                     />
                     <ReferenceLine
-                      y={barriers.low}
+                      y={band.low}
                       stroke="var(--destructive)"
                       strokeDasharray="5 4"
-                      label={{ value: "Barreira ↓", position: "insideBottomLeft", fontSize: 10, fill: "var(--destructive)" }}
+                      label={{ value: bandProjected ? "Faixa ↓" : "Barreira ↓", position: "insideBottomLeft", fontSize: 10, fill: "var(--destructive)" }}
                     />
-                    <ReferenceLine
-                      y={barriers.entry}
-                      stroke="var(--primary)"
-                      strokeDasharray="3 3"
-                      label={{ value: "Entrada", position: "insideTopRight", fontSize: 10, fill: "var(--primary)" }}
-                    />
+                    {barriers && (
+                      <ReferenceLine
+                        y={barriers.entry}
+                        stroke="var(--primary)"
+                        strokeDasharray="3 3"
+                        label={{ value: "Entrada", position: "insideTopRight", fontSize: 10, fill: "var(--primary)" }}
+                      />
+                    )}
+                    {last && (
+                      <ReferenceLine
+                        y={last.quote}
+                        stroke="var(--foreground)"
+                        strokeOpacity={0.35}
+                        strokeDasharray="2 3"
+                        label={{ value: "Atual", position: "insideBottomRight", fontSize: 10, fill: "var(--muted-foreground)" }}
+                      />
+                    )}
                   </>
                 )}
                 <Line
@@ -202,7 +276,7 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
               </div>
               <span
                 className={cn(
-                  "tabular-nums text-3xl font-bold tracking-tight",
+                  "tabular-nums text-3xl font-bold tracking-normal",
                   pnl > 0 ? "text-success" : pnl < 0 ? "text-destructive" : "text-muted-foreground",
                 )}
               >

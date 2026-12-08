@@ -32,7 +32,7 @@ export const CONTRACT_MODES: { id: ContractMode; name: string; description: stri
   {
     id: "rise_fall",
     name: "Rise / Fall (ticks)",
-    description: "Aposta na subida ou descida do preço. Duração de 1 a 10 ticks em todos os Volatility.",
+    description: "Aposta na subida ou descida do preço. Duração de 1 a 10 ticks.",
   },
   {
     id: "digit",
@@ -43,13 +43,13 @@ export const CONTRACT_MODES: { id: ContractMode; name: string; description: stri
     id: "accumulator",
     name: "Acumulador (ACCU)",
     description:
-      "O valor cresce 1–5% por tick enquanto o preço fica dentro da faixa. Perde todo o stake se a faixa romper. Sem vencimento.",
+      "Cresce 1–5% por tick dentro da faixa. Perde o stake se a faixa romper. Sem vencimento.",
   },
   {
     id: "multiplier",
     name: "Multiplicador (MULT)",
     description:
-      "Só para cima (MULTUP) — entrada imediata, sem análise: abre logo que não há posição aberta. A IA só acompanha a posição (lucro e fecho). Multiplica o movimento do preço (até ×400 no Volatility 100; o limite varia por símbolo). Fecha quando o lucro atinge +0,002. Sem vencimento.",
+      "Só para cima (MULTUP) — entrada imediata, sem análise. Fecha em +0,002 USD. Sem vencimento.",
   },
 ];
 

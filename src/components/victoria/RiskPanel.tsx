@@ -27,7 +27,7 @@ export function RiskPanel(props: {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="stake">Entrada (USD)</Label>
             <input
@@ -122,8 +122,8 @@ export function RiskPanel(props: {
           </div>
         </div>
 
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <Label htmlFor="maxLosses">Pausa após perdas seguidas</Label>
             <p className="text-xs text-muted-foreground">
               O bot faz uma pausa e retoma sozinho. A perda máxima do dia continua a ser a trava final.
@@ -142,8 +142,8 @@ export function RiskPanel(props: {
           />
         </div>
 
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <Label htmlFor="lossCooldown">Duração da pausa (minutos)</Label>
             <p className="text-xs text-muted-foreground">Tempo de pausa após as perdas seguidas.</p>
           </div>

@@ -13,6 +13,7 @@ import {
   type ContractMode,
 } from "@/lib/bot/contracts";
 import type { StrategyId } from "@/lib/bot/strategies";
+import { strategyLabel } from "@/lib/bot/strategies";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function ContractPanel(props: {
@@ -51,7 +52,7 @@ export function ContractPanel(props: {
               disabled={disabled}
               onClick={() => onModeChange(m.id)}
               className={cn(
-                "rounded-lg border p-3 text-left transition-colors active:scale-[0.98]",
+                "flex flex-col rounded-lg border p-3 text-left transition-colors active:scale-[0.98]",
                 mode === m.id
                   ? "border-primary bg-primary/10"
                   : "border-border hover:border-primary/50",
@@ -59,7 +60,7 @@ export function ContractPanel(props: {
               )}
             >
               <div className="font-medium text-sm">{m.name}</div>
-              <div className="text-xs text-muted-foreground mt-1">{m.description}</div>
+              <div className="text-xs text-muted-foreground mt-1 flex-1">{m.description}</div>
             </button>
           ))}
         </div>
@@ -313,7 +314,7 @@ export function ContractPanel(props: {
         <p className="text-xs text-muted-foreground border-t pt-3">
           Estratégia ativa:{" "}
           <span className="font-medium text-foreground">
-            {strategy === "ai" ? "Entrada imediata — sem análise" : strategy}
+            {strategy === "ai" ? "Entrada imediata — sem análise" : strategyLabel(strategy)}
           </span>
           . Nenhuma estratégia garante lucro — os resultados passados não preveem os futuros.
         </p>
