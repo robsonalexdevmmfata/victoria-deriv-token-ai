@@ -49,7 +49,7 @@ export const CONTRACT_MODES: { id: ContractMode; name: string; description: stri
     id: "multiplier",
     name: "Multiplicador (MULT)",
     description:
-      "Multiplica o movimento do preço (até ×400 no Volatility 100; o limite varia por símbolo). Vende antecipado quando o lucro atinge a meta. Sem vencimento.",
+      "Só para cima (MULTUP) — a IA gere a entrada e o fecho. Multiplica o movimento do preço (até ×400 no Volatility 100; o limite varia por símbolo). Vende antecipado quando o lucro atinge a meta. Sem vencimento.",
   },
 ];
 
@@ -134,7 +134,7 @@ export interface ContractConfig {
   accuTakeProfit: number;
   /** Multiplicador (40–4000 conforme o símbolo; R_100: 40–400). */
   multiplier: number;
-  /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.003). */
+  /** Lucro em USD que vende o Multiplicador antecipado (ex.: 0.002). */
   multTakeProfit: number;
   /** Perda em USD que vende o Multiplicador antecipado. */
   multStopLoss: number;
@@ -152,34 +152,37 @@ export interface ContractConfig {
 
 /**
  * Configuração padrão = configuração atual do utilizador (preservada):
- * MULT x400 (máximo válido no Volatility 100), TP 0,003, SL 0,50, venda
- * antecipada automática.
+ * MULT x400 (máximo válido no Volatility 100), TP 0,002, SL 0,50, venda
+ * antecipada automática. No Multiplicador o bot só abre para cima (MULTUP).
  */
 export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
   tickDuration: 5,
   growthRate: 0.03,
   accuTakeProfit: 1,
   multiplier: 400,
-  multTakeProfit: 0.003,
+  multTakeProfit: 0.002,
   multStopLoss: 0.5,
   cancellation: null,
   earlySell: true,
   multTrailingEnabled: true,
-  multTrailingTrigger: 0.003,
+  multTrailingTrigger: 0.002,
   multTrailingGiveback: 0.001,
 };
 
 /**
  * Take profit mínimo enviado no `limit_order` nativo da Deriv. Valores
- * abaixo disto (ex.: 0,003) podem não ser aceites pela API — nesses casos o
+ * abaixo disto (ex.: 0,002) podem não ser aceites pela API — nesses casos o
  * fecho é feito pela venda antecipada do próprio bot, que é o mecanismo
  * principal para o alvo; o `limit_order` fica só com o stop loss.
  */
 export const MIN_LIMIT_TAKE_PROFIT = 0.01;
 
-/** Direção do sinal (CALL/PUT) → tipo de contrato do modo selecionado. */
+/**
+ * Direção do sinal (CALL/PUT) → tipo de contrato do modo selecionado.
+ * No Multiplicador só se abre para cima: qualquer direção vira MULTUP.
+ */
 export function mapSignalToContract(direction: "CALL" | "PUT", mode: ContractMode): ContractType {
-  if (mode === "multiplier") return direction === "CALL" ? "MULTUP" : "MULTDOWN";
+  if (mode === "multiplier") return "MULTUP";
   return direction;
 }
 
@@ -214,13 +217,15 @@ export function buildProposalParams(args: {
         limit_order: { take_profit: args.contract.accuTakeProfit },
       };
     case "multiplier": {
-      const type = args.direction === "CALL" ? "MULTUP" : "MULTDOWN";
+      // No Multiplicador só se abre para cima (MULTUP) — a direção recebida
+      // é ignorada aqui: última linha de defesa contra uma ordem de descida.
+      const type = "MULTUP" as const;
       // O multiplicador é travado na lista válida do símbolo — a Deriv
       // rejeitaria a ordem com um valor fora da lista (ex.: x500 no R_100,
       // cujo máximo é x400). Última linha de defesa: mesmo uma configuração
       // antiga guardada com x500/x1000 chega aqui já corrigida para x400.
       const multiplier = clampMultiplier(args.contract.multiplier, multipliersForSymbol(args.symbol));
-      // Take profit muito pequeno (ex.: 0,003) pode não ser aceite no
+      // Take profit muito pequeno (ex.: 0,002) pode não ser aceite no
       // limit_order nativo — nesse caso só vai o stop loss, e o fecho pelo
       // alvo é feito pela venda antecipada do bot (mecanismo principal).
       const takeProfit =

@@ -134,12 +134,12 @@ export function ContractPanel(props: {
                   min={0.001}
                   step={0.001}
                   value={cfg.multTakeProfit}
-                  onChange={(e) => set({ multTakeProfit: Number(e.target.value) || 0.003 })}
+                  onChange={(e) => set({ multTakeProfit: Number(e.target.value) || 0.002 })}
                   disabled={disabled}
                   className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                 />
                 <p className="text-xs text-muted-foreground">
-                  Vende quando o lucro atingir este valor. Padrão 0,003 (0,3 centavos).
+                  Vende quando o lucro atingir este valor. Padrão 0,002 (0,20 centavos).
                 </p>
               </div>
               <div className="space-y-1.5">
@@ -210,7 +210,7 @@ export function ContractPanel(props: {
                       min={0.001}
                       step={0.001}
                       value={cfg.multTrailingTrigger}
-                      onChange={(e) => set({ multTrailingTrigger: Number(e.target.value) || 0.003 })}
+                      onChange={(e) => set({ multTrailingTrigger: Number(e.target.value) || 0.002 })}
                       disabled={disabled}
                       className="h-11 w-full rounded-md border bg-background px-3 text-base sm:h-9 sm:text-sm"
                     />
@@ -232,7 +232,8 @@ export function ContractPanel(props: {
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                No negativo o bot aguarda a recuperação; o Stop Loss de 0,50 protege o capital.
+                No negativo o bot aguarda a recuperação; o Stop Loss de 0,50 protege o capital. No Multiplicador
+                o bot só abre para cima (MULTUP) — a IA gere a entrada e o fecho.
               </p>
             </div>
           </div>

@@ -61,6 +61,23 @@ import { aiAllows, aiDecisionAllows, canAskAi, summarizeTicks, type AiVerdict } 
 import { confirmTrade, decideTrade } from "@/lib/ai/trade-confirm.functions";
 import { guardianDecision, type CloseReason } from "@/lib/bot/guardian";
 import {
+  appendNotification,
+  BROWSER_NOTIFY_STORAGE_KEY,
+  countUnread,
+  loadNotifications,
+  loadStoredFlag,
+  markAllRead,
+  playBeep,
+  requestBrowserPermission,
+  saveNotifications,
+  saveStoredFlag,
+  sendBrowserNotification,
+  SOUND_NOTIFY_STORAGE_KEY,
+  vibrate,
+  type AppNotification,
+  type NotificationKind,
+} from "@/lib/bot/notifications";
+import {
   loadJournal,
   saveJournal,
   summarizeJournal,
@@ -103,7 +120,7 @@ export interface TradeRow {
   sellPrice: number | null;
   /** Motivo da entrada (sinal ou veredito da IA). */
   entryReason: string | null;
-  /** Motivo do fecho ("Atingiu +0,003", "Stop loss -0,50", …). */
+  /** Motivo do fecho ("Atingiu +0,002", "Stop loss -0,50", …). */
   closeReason: CloseReason | null;
 }
 
@@ -119,7 +136,7 @@ const MAX_TICKS = 300;
 
 /**
  * Arredondamento de 4 casas para acumular PnL: o alvo do Multiplicador é
- * 0,003 — arredondar para 2 casas faria cada lucro de 0,003 desaparecer
+ * 0,002 — arredondar para 2 casas faria cada lucro de 0,002 desaparecer
  * (0,00) e a meta diária nunca acumulava. Comparações de lucro usam o valor bruto.
  */
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
@@ -218,6 +235,8 @@ export function useVictoriaBot() {
   const [trades, setTrades] = useState<TradeRow[]>([]);
   const [lastSignal, setLastSignal] = useState<Signal | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Última atualização ao vivo do contrato aberto (proposal_open_contract, por tick). */
+  const [openPositionUpdatedAt, setOpenPositionUpdatedAt] = useState<number | null>(null);
 
   // --- log de decisões (transparência: por que entrou / por que não entrou)
   const [decisionLog, setDecisionLog] = useState<DecisionEntry[]>([]);
@@ -232,6 +251,75 @@ export function useVictoriaBot() {
     const next = [entry, ...decisionLogRef.current].slice(0, MAX_DECISION_LOG);
     decisionLogRef.current = next;
     setDecisionLog(next);
+  }, []);
+
+  // --- central de notificações (abertura/fecho de ordens)
+  // Toast imediato + sino no cabeçalho com histórico persistido localmente
+  // + notificação do navegador (só com permissão) + som/vibração opcionais.
+  const [notifications, setNotifications] = useState<AppNotification[]>(() => loadNotifications());
+  const notificationsRef = useRef<AppNotification[]>(notifications);
+  const [browserNotifyEnabled, setBrowserNotifyEnabledState] = useState(() =>
+    loadStoredFlag(BROWSER_NOTIFY_STORAGE_KEY, false),
+  );
+  const browserNotifyRef = useRef(browserNotifyEnabled);
+  const [soundEnabled, setSoundEnabledState] = useState(() =>
+    loadStoredFlag(SOUND_NOTIFY_STORAGE_KEY, true),
+  );
+  const soundRef = useRef(soundEnabled);
+  const unreadNotifications = useMemo(() => countUnread(notifications), [notifications]);
+
+  /** Avisa uma abertura/fecho de ordem por todas as vias ativas. */
+  const notify = useCallback(
+    (kind: NotificationKind, title: string, body: string, tone: "success" | "warning" | "error" | "info") => {
+      const next = appendNotification(notificationsRef.current, { at: Date.now(), kind, title, body });
+      notificationsRef.current = next;
+      setNotifications(next);
+      saveNotifications(next);
+      if (tone === "success") toast.success(title, { description: body });
+      else if (tone === "warning") toast.warning(title, { description: body });
+      else if (tone === "error") toast.error(title, { description: body });
+      else toast.info(title, { description: body });
+      if (browserNotifyRef.current) sendBrowserNotification(title, body);
+      if (soundRef.current) {
+        playBeep();
+        vibrate(120);
+      }
+    },
+    [],
+  );
+
+  const markNotificationsRead = useCallback(() => {
+    const next = markAllRead(notificationsRef.current);
+    notificationsRef.current = next;
+    setNotifications(next);
+    saveNotifications(next);
+  }, []);
+
+  const clearNotifications = useCallback(() => {
+    notificationsRef.current = [];
+    setNotifications([]);
+    saveNotifications([]);
+  }, []);
+
+  /** Liga/desliga as notificações do navegador (pede permissão ao ativar). */
+  const setBrowserNotifyEnabled = useCallback(async (v: boolean): Promise<boolean> => {
+    if (v) {
+      const perm = await requestBrowserPermission();
+      if (perm !== "granted") {
+        toast.error("Permissão negada — ative as notificações do navegador nas definições do browser.");
+        return false;
+      }
+    }
+    browserNotifyRef.current = v;
+    setBrowserNotifyEnabledState(v);
+    saveStoredFlag(BROWSER_NOTIFY_STORAGE_KEY, v);
+    return true;
+  }, []);
+
+  const setSoundEnabled = useCallback((v: boolean) => {
+    soundRef.current = v;
+    setSoundEnabledState(v);
+    saveStoredFlag(SOUND_NOTIFY_STORAGE_KEY, v);
   }, []);
 
   // --- pausa por perdas seguidas (com cooldown, retoma sozinha)
@@ -401,6 +489,9 @@ export function useVictoriaBot() {
       const id = c.contract_id;
       const tracked = openContractsRef.current.get(id);
       if (!tracked) return;
+      // A Deriv transmite o contrato aberto a cada tick — esta é a fonte do
+      // P/L ao vivo do painel da operação aberta.
+      setOpenPositionUpdatedAt(Date.now());
       const entry = num(c.entry_spot);
       const exit = num(c.exit_spot);
       const profit = num(c.profit);
@@ -482,7 +573,7 @@ export function useVictoriaBot() {
       const pnl = profit ?? 0;
       const lost = pnl <= 0;
       resetDailyIfNeeded();
-      // Precisão de 4 casas: lucros de 0,003 não podem ser arredondados para 2 casas.
+      // Precisão de 4 casas: lucros de 0,002 não podem ser arredondados para 2 casas.
       dailyStatsRef.current.totalPnl = round4(dailyStatsRef.current.totalPnl + pnl);
       statsRef.current = {
         totalPnl: round4(statsRef.current.totalPnl + pnl),
@@ -494,7 +585,7 @@ export function useVictoriaBot() {
       const closeReason = tracked.closeReason;
       const closeLabel =
         closeReason === "take_profit"
-          ? "Atingiu +0,003"
+          ? "Atingiu +0,002"
           : closeReason === "stop_loss"
             ? "Stop loss -0,50"
             : closeReason === "trailing_stop"
@@ -507,6 +598,12 @@ export function useVictoriaBot() {
       logDecision(
         "info",
         `Ordem fechada: ${lost ? "LOSS" : "WIN"} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} USD — ${closeLabel}`,
+      );
+      notify(
+        "close",
+        lost ? "Ordem fechada — LOSS" : "Ordem fechada — WIN",
+        `${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} USD — ${closeLabel}`,
+        lost ? "warning" : "success",
       );
       // Atualiza o diário com o resultado final e o motivo do fecho.
       setJournal((rows) =>
@@ -542,7 +639,7 @@ export function useVictoriaBot() {
         }
       }
     },
-    [stopBot, sellContract, resetDailyIfNeeded, logDecision, setPaused],
+    [stopBot, sellContract, resetDailyIfNeeded, logDecision, setPaused, notify],
   );
 
   /**
@@ -627,6 +724,12 @@ export function useVictoriaBot() {
         "entry",
         `Ordem aberta: ${contractLabel(tradeType)} $${b.buy_price.toFixed(2)} — ${signal.reason}`,
       );
+      notify(
+        "open",
+        `Ordem aberta — ${contractLabel(tradeType)} para cima`,
+        `${symbolRef.current} · $${b.buy_price.toFixed(2)}${cm === "multiplier" ? ` · ×${cc.multiplier}` : ""} · ${new Date(b.purchase_time * 1000).toLocaleTimeString("pt-PT")}`,
+        "success",
+      );
       setJournal((rows) =>
         [
           {
@@ -652,7 +755,7 @@ export function useVictoriaBot() {
       sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
       return true;
     },
-    [logDecision],
+    [logDecision, notify],
   );
 
   // ---------- trading decision on each tick
@@ -758,6 +861,12 @@ export function useVictoriaBot() {
         logDecision("skip", `${score.classification} — ${score.reasons[0] ?? "sem entrada"}`);
         return;
       }
+      // No Multiplicador só se abre para cima — a IA gere o QUANDO entrar,
+      // nunca o sentido: direção de descida é ignorada sem perguntar à IA.
+      if (score.direction === "down") {
+        logDecision("skip", "Só para cima no Multiplicador — direção de descida ignorada");
+        return;
+      }
       if (score.direction === null || score.score < mc) {
         logDecision(
           "skip",
@@ -803,7 +912,7 @@ export function useVictoriaBot() {
         setAiThinking(false);
         const direction = aiDecisionAllows(verdict, aiMin);
         signal = {
-          contractType: verdict.decision === "SKIP" ? null : verdict.decision,
+          contractType: direction,
           confidence: verdict.confidence,
           reason: verdict.reason,
           duration: 0,
@@ -815,7 +924,9 @@ export function useVictoriaBot() {
             "skip",
             verdict.failed
               ? `IA indisponível — ${verdict.reason}`
-              : `IA recusou (${verdict.confidence}% < mínimo ${aiMin}%) — ${verdict.reason}`,
+              : verdict.decision === "MULTDOWN"
+                ? "IA indicou descida — no Multiplicador só se abre para cima"
+                : `IA recusou (${verdict.confidence}% < mínimo ${aiMin}%) — ${verdict.reason}`,
           );
           setBusyBoth(false);
           return;
@@ -1394,6 +1505,15 @@ export function useVictoriaBot() {
     busy,
     botStatus,
     decisionLog,
+    notifications,
+    unreadNotifications,
+    markNotificationsRead,
+    clearNotifications,
+    browserNotifyEnabled,
+    setBrowserNotifyEnabled,
+    soundEnabled,
+    setSoundEnabled,
+    openPositionUpdatedAt,
     pausedUntil,
     startBot,
     stopBot: () => stopBot("Bot parado."),

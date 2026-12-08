@@ -11,12 +11,12 @@
  *
  * Regra do utilizador (Multiplicador): se a posição estiver negativa, o bot
  * AGUARDA a recuperação — não fecha no negativo por oscilação. Só o Stop
- * Loss fecha no negativo. O alvo de lucro é +US$ 0,003 (0,3 centavos):
- * com multiplicador x500, um único tick favorável já dá cerca de US$ 0,01,
+ * Loss fecha no negativo. O alvo de lucro é +US$ 0,002 (0,20 centavos):
+ * com multiplicador x400, um único tick favorável já dá cerca de US$ 0,008,
  * por isso o fecho acontece praticamente no primeiro tick favorável.
  *
  * Precisão: o lucro é comparado SEM arredondar para 2 casas (o alvo
- * 0,003 desapareceria com round2). Usa-se uma tolerância de 1e-9.
+ * 0,002 desapareceria com round2). Usa-se uma tolerância de 1e-9.
  */
 
 export type CloseReason =
@@ -28,7 +28,7 @@ export type CloseReason =
   | "manual";
 
 export const CLOSE_REASON_LABELS: Record<CloseReason, string> = {
-  take_profit: "Atingiu +0,003",
+  take_profit: "Atingiu +0,002",
   stop_loss: "Stop loss -0,50",
   trailing_stop: "Trailing stop",
   momentum_loss: "Perda de momentum",
@@ -37,7 +37,7 @@ export const CLOSE_REASON_LABELS: Record<CloseReason, string> = {
 };
 
 export interface GuardianConfig {
-  /** Alvo de lucro em USD (padrão do Multiplicador: 0,003). */
+  /** Alvo de lucro em USD (padrão do Multiplicador: 0,002). */
   takeProfit: number;
   /** Perda máxima em USD (proteção dura: 0,50). */
   stopLoss: number;
@@ -49,14 +49,14 @@ export interface GuardianConfig {
 }
 
 export const DEFAULT_GUARDIAN_CONFIG: GuardianConfig = {
-  takeProfit: 0.003,
+  takeProfit: 0.002,
   stopLoss: 0.5,
   trailingEnabled: true,
-  trailingTrigger: 0.003,
+  trailingTrigger: 0.002,
   trailingGiveback: 0.001,
 };
 
-/** Tolerância para comparar lucros em USD sem perder os 0,003. */
+/** Tolerância para comparar lucros em USD sem perder os 0,002. */
 const EPS = 1e-9;
 
 /**
@@ -104,7 +104,7 @@ export function guardianDecision(
   if (profit < 0) {
     return { action: "hold", reason: `Negativo (${profit.toFixed(3)}) — a aguardar recuperação`, closeReason: null, floor };
   }
-  // Take Profit: alvo de +0,003.
+  // Take Profit: alvo de +0,002.
   if (profit + EPS >= cfg.takeProfit) {
     return {
       action: "sell",

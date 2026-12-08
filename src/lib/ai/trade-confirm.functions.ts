@@ -58,7 +58,7 @@ Recebes um sinal de uma estratégia estatística e os ticks mais recentes. A tua
 - Para CALL/PUT a duração é em ticks; para DIGITEVEN/DIGITODD é 1 tick.
 - Para ACCU (Acumulador): não há direção — o contrato ganha enquanto o preço fica dentro da faixa e perde TODO o
   stake se a faixa romper. Aprova só com volatilidade baixa e faixa estreita; com volatilidade alta, SKIP.
-- Para MULTUP/MULTDOWN (Multiplicador): a direção é a do sinal; o contrato fecha no take profit/stop loss ou por
+- Para MULTUP (Multiplicador): a direção é a do sinal; o contrato fecha no take profit/stop loss ou por
   venda antecipada. Considera que as perdas podem chegar rápido ao stop loss — com volatilidade extrema, SKIP.
 - ACCU e MULT não têm vencimento (duration 0).
 - confidence: 0–100, a tua certeza honesta. reason: uma frase curta em português de Portugal.`;
@@ -105,9 +105,10 @@ export const confirmTrade = createServerFn({ method: "POST" })
 /**
  * decideTrade — a IA DECIDE a entrada no Multiplicador (não há sinal por
  * ticks neste modo). Recebe o contexto completo do mercado (ação recente
- * do preço, regime, volatilidade, PnL do dia, hora) e devolve MULTUP,
- * MULTDOWN ou SKIP, com confiança. É chamada no máximo 1x a cada 15s
- * (throttle no cliente) para respeitar os limites da Groq.
+ * do preço, regime, volatilidade, PnL do dia, hora) e devolve MULTUP ou
+ * SKIP, com confiança — nunca MULTDOWN, porque no Multiplicador o bot só
+ * abre para cima. É chamada no máximo 1x a cada 15s (throttle no cliente)
+ * para respeitar os limites da Groq.
  */
 const decideInputSchema = z.object({
   symbol: z.string().max(40),
@@ -154,10 +155,10 @@ export type DecideTradeInput = z.infer<typeof decideInputSchema>;
 const SYSTEM_DECIDE = `És a Victoria IA, fazes a SEGUNDA validação das entradas no Multiplicador da Deriv (índices sintéticos de volatilidade).
 Recebes a pontuação estruturada do motor (Bollinger, EMA 9/21, RSI 14, ATR, momentum, tendência, volatilidade) e os ticks recentes. NÃO inventes indicadores nem sinais — trabalha só com os dados recebidos.
 - MULTUP: a pontuação e os dados confirmam claramente a subida (pontuação alta, direção "up", rompimento verdadeiro ou reversão com confirmação).
-- MULTDOWN: a pontuação e os dados confirmam claramente a descida.
-- SKIP: pontuação baixa, classificação lateral/rompimento falso/volatilidade excessiva/indicadores conflitantes, direção nula, ou qualquer dúvida. Na dúvida, SKIP. É melhor perder uma entrada do que perder dinheiro.
+- NUNCA devolvas MULTDOWN: no Multiplicador o bot só abre para cima. Se os dados apontam descida, devolve SKIP.
+- SKIP: pontuação baixa, classificação lateral/rompimento falso/volatilidade excessiva/indicadores conflitantes, direção nula ou "down", ou qualquer dúvida. Na dúvida, SKIP. É melhor perder uma entrada do que perder dinheiro.
 - Considera: a pontuação (só entra com pontuação alta), a classificação, o detalhe de cada componente, o regime, a volatilidade (volatilityRatio: >2.5 é anormal, <0.25 é mercado parado), o PnL do dia (se já está negativo, sê mais exigente) e os resultados recentes.
-- O contrato Multiplicador não tem vencimento: fecha no take profit de +0,003, no stop loss de -0,50 ou por venda antecipada. Com multiplicador x500, um tick favorável já dá cerca de 0,01 de lucro — o alvo fecha-se depressa. As perdas podem chegar rápido ao stop loss — com volatilidade extrema, SKIP.
+- O contrato Multiplicador não tem vencimento: fecha no take profit de +0,002, no stop loss de -0,50 ou por venda antecipada. Com multiplicador x400, um tick favorável já dá cerca de 0,008 de lucro — o alvo fecha-se depressa. As perdas podem chegar rápido ao stop loss — com volatilidade extrema, SKIP.
 - confidence: 0–100, a tua certeza honesta. reason: uma frase curta em português de Portugal.`;
 
 export const decideTrade = createServerFn({ method: "POST" })

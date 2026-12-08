@@ -6,6 +6,7 @@ import {
   clampTickDuration,
   DEFAULT_CONTRACT_CONFIG,
   DEFAULT_MULTIPLIER,
+  mapSignalToContract,
   MIN_LIMIT_TAKE_PROFIT,
   MULTIPLIERS,
   multipliersForSymbol,
@@ -39,6 +40,14 @@ import {
 } from "./risk";
 import { aiDecisionAllows } from "./ai";
 import { scoreMarket } from "./scoring";
+import {
+  appendNotification,
+  countUnread,
+  loadNotifications,
+  markAllRead,
+  saveNotifications,
+  type AppNotification,
+} from "./notifications";
 import {
   accumulator,
   analyze,
@@ -187,10 +196,10 @@ describe("contract proposals", () => {
     });
     expect(p).not.toHaveProperty("duration");
   });
-  it("multiplier maps direction to MULTUP/MULTDOWN with limits", () => {
+  it("multiplier always opens MULTUP (up only), with limits", () => {
     const up = buildProposalParams({ ...base, mode: "multiplier", direction: "CALL" });
-    // TP padrão 0,003 < MIN_LIMIT_TAKE_PROFIT (0,01): o limit_order nativo
-    // fica só com o stop loss; o fecho por +0,003 é feito pela venda
+    // TP padrão 0,002 < MIN_LIMIT_TAKE_PROFIT (0,01): o limit_order nativo
+    // fica só com o stop loss; o fecho por +0,002 é feito pela venda
     // antecipada do próprio bot (mecanismo principal para este alvo).
     expect(up).toMatchObject({
       contract_type: "MULTUP",
@@ -200,8 +209,13 @@ describe("contract proposals", () => {
     });
     expect(up.limit_order).not.toHaveProperty("take_profit");
     expect(up).not.toHaveProperty("duration");
+    // Mesmo pedindo PUT, o Multiplicador só abre para cima (MULTUP).
     const down = buildProposalParams({ ...base, mode: "multiplier", direction: "PUT" });
-    expect(down.contract_type).toBe("MULTDOWN");
+    expect(down.contract_type).toBe("MULTUP");
+    expect(mapSignalToContract("PUT", "multiplier")).toBe("MULTUP");
+    expect(mapSignalToContract("CALL", "multiplier")).toBe("MULTUP");
+    // Nos outros modos a direção continua a ser respeitada.
+    expect(mapSignalToContract("PUT", "rise_fall")).toBe("PUT");
   });
   it("multiplier sends take_profit in limit_order only when >= 0,01", () => {
     expect(MIN_LIMIT_TAKE_PROFIT).toBe(0.01);
@@ -216,7 +230,7 @@ describe("contract proposals", () => {
       ...base,
       mode: "multiplier",
       direction: "CALL",
-      contract: { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003 },
+      contract: { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002 },
     });
     expect(small.limit_order).not.toHaveProperty("take_profit");
   });
@@ -278,23 +292,23 @@ describe("contract proposals", () => {
 });
 
 describe("early sell (multiplier / accumulator)", () => {
-  it("sells when profit reaches the take profit of 0,003", () => {
-    expect(shouldEarlySell(0.003, 0.003, 0.5, true)).toBe(true);
-    expect(shouldEarlySell(0.01, 0.003, 0.5, true)).toBe(true); // 1 tick favorável a x400 ≈ +0,01
+  it("sells when profit reaches the take profit of 0,002", () => {
+    expect(shouldEarlySell(0.002, 0.002, 0.5, true)).toBe(true);
+    expect(shouldEarlySell(0.01, 0.002, 0.5, true)).toBe(true); // 1 tick favorável a x400 ≈ +0,01
   });
-  it("holds just below the 0,003 target", () => {
-    expect(shouldEarlySell(0.001, 0.003, 0.5, true)).toBe(false);
-    expect(shouldEarlySell(0.0029, 0.003, 0.5, true)).toBe(false);
+  it("holds just below the 0,002 target", () => {
+    expect(shouldEarlySell(0.001, 0.002, 0.5, true)).toBe(false);
+    expect(shouldEarlySell(0.0019, 0.002, 0.5, true)).toBe(false);
   });
   it("sells when loss reaches the stop loss", () => {
-    expect(shouldEarlySell(-0.5, 0.003, 0.5, true)).toBe(true);
-    expect(shouldEarlySell(-0.6, 0.003, 0.5, true)).toBe(true);
+    expect(shouldEarlySell(-0.5, 0.002, 0.5, true)).toBe(true);
+    expect(shouldEarlySell(-0.6, 0.002, 0.5, true)).toBe(true);
   });
   it("holds a small negative position (waits for recovery)", () => {
-    expect(shouldEarlySell(-0.1, 0.003, 0.5, true)).toBe(false);
+    expect(shouldEarlySell(-0.1, 0.002, 0.5, true)).toBe(false);
   });
   it("never sells when early sell is disabled", () => {
-    expect(shouldEarlySell(0.25, 0.003, 0.5, false)).toBe(false);
+    expect(shouldEarlySell(0.25, 0.002, 0.5, false)).toBe(false);
   });
   it("never sells without targets", () => {
     expect(shouldEarlySell(0.25, null, null, true)).toBe(false);
@@ -395,16 +409,16 @@ describe("digits", () => {
   });
 });
 
-describe("multiplier cycle: $1 → TP +0,003 → venda antecipada → reentrada → meta diária", () => {
+describe("multiplier cycle: $1 → TP +0,002 → venda antecipada → reentrada → meta diária", () => {
   it("repeats $1 orders until the daily profit goal and then stops", () => {
-    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003, multStopLoss: 0.5 };
-    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.009, dailyLossLimit: 10, scheduleEnabled: false };
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.01, dailyLossLimit: 10, scheduleEnabled: false };
     let dailyPnl = 0;
     let lastStake: number | null = null;
     let lastWasLoss = false;
     let trades = 0;
-    // Simula o ciclo do hook: cada ordem de $1 fecha com +$0,003 de lucro.
-    // A precisão é de 4 casas — arredondar para 2 casas apagaria os 0,003.
+    // Simula o ciclo do hook: cada ordem de $1 fecha com +$0,002 de lucro.
+    // A precisão é de 4 casas — arredondar para 2 casas apagaria os 0,002.
     while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
       const stake = nextStake(r, lastStake, lastWasLoss);
       expect(stake).toBe(1); // sempre $1 após lucro (Martingale só sobe após perda)
@@ -418,14 +432,14 @@ describe("multiplier cycle: $1 → TP +0,003 → venda antecipada → reentrada 
       });
       expect(params.contract_type).toBe("MULTUP");
       // Lucro atinge o TP → venda antecipada (o bot vende sem esperar o vencimento).
-      expect(shouldEarlySell(0.003, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
-      dailyPnl = Math.round((dailyPnl + 0.003) * 10000) / 10000;
+      expect(shouldEarlySell(0.002, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.002) * 10000) / 10000;
       lastStake = stake;
       lastWasLoss = false;
       trades++;
     }
-    expect(trades).toBe(3); // 3 × $0,003 = $0,009 = meta diária
-    expect(dailyPnl).toBe(0.009);
+    expect(trades).toBe(5); // 5 × $0,002 = $0,01 = meta diária
+    expect(dailyPnl).toBe(0.01);
     expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
   });
 
@@ -478,10 +492,12 @@ describe("mode isolation: each mode has its own signal logic", () => {
   });
 });
 
-describe("multiplier: the AI decides the direction", () => {
-  it("accepts MULTUP/MULTDOWN only at or above the mode minimum", () => {
+describe("multiplier: the AI decides WHEN to open — always up (MULTUP only)", () => {
+  it("accepts MULTUP only at or above the mode minimum; MULTDOWN never opens", () => {
     expect(aiDecisionAllows({ decision: "MULTUP", confidence: 92, reason: "" }, 80)).toBe("MULTUP");
-    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 80, reason: "" }, 80)).toBe("MULTDOWN");
+    // Descida nunca abre no Multiplicador — nem com confiança máxima.
+    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 80, reason: "" }, 80)).toBeNull();
+    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 99, reason: "" }, 70)).toBeNull();
     expect(aiDecisionAllows({ decision: "MULTUP", confidence: 79, reason: "" }, 80)).toBeNull();
     expect(aiDecisionAllows({ decision: "SKIP", confidence: 99, reason: "" }, 70)).toBeNull();
     expect(aiDecisionAllows({ decision: "CALL", confidence: 99, reason: "" }, 70)).toBeNull();
@@ -497,8 +513,8 @@ describe("multiplier: the AI decides the direction", () => {
     ).toBe("MULTUP");
   });
   it("repeats AI-decided $1 orders until the daily profit goal (Sniper, 95%)", () => {
-    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003, multStopLoss: 0.5 };
-    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.009, dailyLossLimit: 10, scheduleEnabled: false };
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.01, dailyLossLimit: 10, scheduleEnabled: false };
     const modeMin = OPERATION_MODES.sniper.default; // 95
     let dailyPnl = 0;
     let trades = 0;
@@ -517,11 +533,11 @@ describe("multiplier: the AI decides the direction", () => {
         contract: cfg,
       });
       expect(params.contract_type).toBe("MULTUP");
-      expect(shouldEarlySell(0.003, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
-      dailyPnl = Math.round((dailyPnl + 0.003) * 10000) / 10000;
+      expect(shouldEarlySell(0.002, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.002) * 10000) / 10000;
       trades++;
     }
-    expect(trades).toBe(3); // 3 × $0,003 = $0,009 = meta diária
+    expect(trades).toBe(5); // 5 × $0,002 = $0,01 = meta diária
     expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
   });
 });
@@ -659,14 +675,14 @@ describe("scoring engine (Bollinger + EMA 9/21 + RSI 14 + ATR + momentum)", () =
 });
 
 describe("Smart Profit Guardian (MULT)", () => {
-  const cfg = DEFAULT_GUARDIAN_CONFIG; // TP 0,003 · SL 0,50 · trailing ligado
+  const cfg = DEFAULT_GUARDIAN_CONFIG; // TP 0,002 · SL 0,50 · trailing ligado
 
-  it("sells at the +0,003 take profit, with 1e-9 precision", () => {
-    const d = guardianDecision(0.003, 0.003, 0, cfg);
+  it("sells at the +0,002 take profit, with 1e-9 precision", () => {
+    const d = guardianDecision(0.002, 0.002, 0, cfg);
     expect(d.action).toBe("sell");
     expect(d.closeReason).toBe("take_profit");
-    // 0,0029 não chega ao alvo — a comparação não arredonda para 2 casas.
-    expect(guardianDecision(0.0029, 0.0029, 0, cfg).action).toBe("hold");
+    // 0,0019 não chega ao alvo — a comparação não arredonda para 2 casas.
+    expect(guardianDecision(0.0019, 0.0019, 0, cfg).action).toBe("hold");
   });
 
   it("holds a negative position and waits for recovery (only SL closes negative)", () => {
@@ -677,23 +693,24 @@ describe("Smart Profit Guardian (MULT)", () => {
   });
 
   it("raises the trailing floor as profit grows and sells on the giveback", () => {
-    expect(guardianFloor(0.002, cfg)).toBe(0); // abaixo do gatilho 0,003
-    expect(guardianFloor(0.003, cfg)).toBe(0.002); // pico − recuo 0,001
+    expect(guardianFloor(0.001, cfg)).toBe(0); // abaixo do gatilho 0,002
+    expect(guardianFloor(0.002, cfg)).toBe(0.001); // pico − recuo 0,001
     expect(guardianFloor(0.01, cfg)).toBe(0.009);
-    const d = guardianDecision(0.002, 0.01, 0, cfg); // recuou do pico 0,01 para 0,002
+    // Recuou do pico 0,01 para 0,0015 (abaixo do TP 0,002, mas no piso) → trailing.
+    const d = guardianDecision(0.0015, 0.01, 0, cfg);
     expect(d.action).toBe("sell");
     expect(d.closeReason).toBe("trailing_stop");
   });
 
   it("sells on momentum loss after 3 consecutive declines below half the peak", () => {
-    // Pico 0,002 (abaixo do TP 0,003, por isso ainda está aberto) e lucro
-    // a cair para 0,0009 — menos de metade do pico, 3 quedas seguidas.
-    const d = guardianDecision(0.0009, 0.002, 3, cfg);
+    // Pico 0,0018 (abaixo do TP 0,002, por isso ainda está aberto) e lucro
+    // a cair para 0,0008 — menos de metade do pico, 3 quedas seguidas.
+    const d = guardianDecision(0.0008, 0.0018, 3, cfg);
     expect(d.action).toBe("sell");
     expect(d.closeReason).toBe("momentum_loss");
     // Poucas quedas ou queda pequena: segura.
-    expect(guardianDecision(0.0009, 0.002, 2, cfg).action).toBe("hold");
-    expect(guardianDecision(0.0015, 0.002, 3, cfg).action).toBe("hold");
+    expect(guardianDecision(0.0008, 0.0018, 2, cfg).action).toBe("hold");
+    expect(guardianDecision(0.0015, 0.0018, 3, cfg).action).toBe("hold");
   });
 
   it("holds a small positive profit below the target", () => {
@@ -715,7 +732,7 @@ describe("journal (diário local + relatório)", () => {
     aiConfidence: 96,
     aiReason: "Pontuação 91 + momentum",
     peakProfit: 0.01,
-    pnl: 0.003,
+    pnl: 0.002,
     status: "WIN",
     closeReason: "take_profit",
     ...over,
@@ -742,15 +759,15 @@ describe("journal (diário local + relatório)", () => {
   });
 });
 
-describe("precision: PnL at 4 decimals (the 0,003 target)", () => {
-  it("accumulates 0,003 profits without losing them to rounding", () => {
+describe("precision: PnL at 4 decimals (the 0,002 target)", () => {
+  it("accumulates 0,002 profits without losing them to rounding", () => {
     const round4 = (n: number) => Math.round(n * 10000) / 10000;
     let total = 0;
-    for (let i = 0; i < 3; i++) total = round4(total + 0.003);
-    expect(total).toBe(0.009);
+    for (let i = 0; i < 5; i++) total = round4(total + 0.002);
+    expect(total).toBe(0.01);
     // Com 2 casas, o mesmo acumulado daria 0,00 — é por isso que o hook usa round4.
     let total2 = 0;
-    for (let i = 0; i < 3; i++) total2 = Math.round((total2 + 0.003) * 100) / 100;
+    for (let i = 0; i < 5; i++) total2 = Math.round((total2 + 0.002) * 100) / 100;
     expect(total2).toBe(0);
   });
 });
@@ -773,30 +790,32 @@ describe("quality gates: simultaneous trades and capital protection", () => {
 });
 
 describe("DEMO scenario simulation: full MULT cycle end-to-end", () => {
-  it("AI approves → immediate open → negative waits → +0,003 closes → reopens until goal", () => {
-    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.003, multStopLoss: 0.5 };
-    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.009, dailyLossLimit: 10, scheduleEnabled: false };
+  it("AI approves → immediate open → negative waits → +0,002 closes → reopens until goal", () => {
+    const cfg = { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002, multStopLoss: 0.5 };
+    const r: RiskConfig = { ...risk, stake: 1, dailyProfitGoal: 0.01, dailyLossLimit: 10, scheduleEnabled: false };
     const modeMin = OPERATION_MODES.sniper.default; // 95
     let dailyPnl = 0;
     let trades = 0;
     // 1. A IA aprova (96% ≥ 95%) → abertura imediata, sem confirmações extras.
     expect(aiDecisionAllows({ decision: "MULTUP", confidence: 96, reason: "Pontuação 91" }, modeMin)).toBe("MULTUP");
+    // 1b. A IA a indicar descida nunca abre no Multiplicador (só para cima).
+    expect(aiDecisionAllows({ decision: "MULTDOWN", confidence: 99, reason: "Queda" }, modeMin)).toBeNull();
     // 2. Posição negativa (−0,10): o Guardian segura e aguarda a recuperação.
     expect(guardianDecision(-0.1, 0, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("hold");
-    // 3. Recupera e bate +0,003 → venda antecipada.
-    expect(guardianDecision(0.003, 0.003, 0, DEFAULT_GUARDIAN_CONFIG)).toMatchObject({
+    // 3. Recupera e bate +0,002 → venda antecipada.
+    expect(guardianDecision(0.002, 0.002, 0, DEFAULT_GUARDIAN_CONFIG)).toMatchObject({
       action: "sell",
       closeReason: "take_profit",
     });
-    // 4. Ciclo repete até à meta diária de 0,009 (3 × 0,003).
+    // 4. Ciclo repete até à meta diária de 0,01 (5 × 0,002).
     while (dailyStopReason(r, dailyPnl) === null && trades < 20) {
       const dir = aiDecisionAllows({ decision: "MULTUP", confidence: 96, reason: "Pontuação 91" }, modeMin);
       expect(dir).toBe("MULTUP");
-      expect(shouldEarlySell(0.003, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
-      dailyPnl = Math.round((dailyPnl + 0.003) * 10000) / 10000;
+      expect(shouldEarlySell(0.002, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
+      dailyPnl = Math.round((dailyPnl + 0.002) * 10000) / 10000;
       trades++;
     }
-    expect(trades).toBe(3);
+    expect(trades).toBe(5);
     expect(dailyStopReason(r, dailyPnl)).toBe("daily_profit_goal");
   });
 
@@ -815,6 +834,53 @@ describe("DEMO scenario simulation: full MULT cycle end-to-end", () => {
     // A ordem já aberta está no mapa de contratos abertos → canOpenNewTrade bloqueia a reentrada.
     expect(canOpenNewTrade(1, 1)).toBe(false);
     // E o Guardian continua a vigiar o contrato existente.
-    expect(guardianDecision(0.003, 0.003, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("sell");
+    expect(guardianDecision(0.002, 0.002, 0, DEFAULT_GUARDIAN_CONFIG).action).toBe("sell");
+  });
+});
+
+describe("notification center (open/close alerts, local history)", () => {
+  const fakeStorage = () => {
+    const store = new Map<string, string>();
+    return {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+  };
+
+  it("appends newest first and caps the history at 100", () => {
+    let list: AppNotification[] = [];
+    for (let i = 0; i < 105; i++) {
+      list = appendNotification(list, {
+        at: 1_700_000_000_000 + i,
+        kind: i % 2 === 0 ? "open" : "close",
+        title: `Ordem ${i}`,
+        body: "teste",
+      });
+    }
+    expect(list.length).toBe(100);
+    expect(list[0]!.title).toBe("Ordem 104");
+    expect(list[99]!.title).toBe("Ordem 5");
+    expect(list.map((n) => n.id)).toEqual([...new Set(list.map((n) => n.id))]); // ids únicos
+  });
+
+  it("counts unread and marks all as read", () => {
+    let list: AppNotification[] = [];
+    list = appendNotification(list, { at: 1, kind: "open", title: "Abertura", body: "MULTUP $1" });
+    list = appendNotification(list, { at: 2, kind: "close", title: "Fecho WIN", body: "+0,002 USD" });
+    expect(countUnread(list)).toBe(2);
+    list = markAllRead(list);
+    expect(countUnread(list)).toBe(0);
+    expect(list.every((n) => n.read)).toBe(true);
+  });
+
+  it("persists the history in storage and returns [] on broken data", () => {
+    const storage = fakeStorage();
+    const list = appendNotification([], { at: 1, kind: "open", title: "Ordem aberta", body: "R_100 · $1 · ×400" });
+    saveNotifications(list, storage);
+    expect(loadNotifications(storage)).toEqual(list);
+    expect(loadNotifications({ getItem: () => "not json", setItem: () => {} })).toEqual([]);
+    expect(loadNotifications({ getItem: () => null, setItem: () => {} })).toEqual([]);
   });
 });

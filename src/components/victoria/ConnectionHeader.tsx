@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ThemeToggle } from "@/components/victoria/ThemeToggle";
+import { NotificationCenter } from "@/components/victoria/NotificationCenter";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -35,6 +36,7 @@ export function ConnectionHeader({ bot }: { bot: VictoriaBot }) {
 
         <div className="flex flex-wrap items-center gap-3">
           <ThemeToggle />
+          <NotificationCenter bot={bot} />
           <StatusPill status={bot.status} ping={bot.ping} mode={bot.mode} />
           <BalancePill
             label="Saldo Demo"

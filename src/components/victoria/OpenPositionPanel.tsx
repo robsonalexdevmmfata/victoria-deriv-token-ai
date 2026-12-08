@@ -8,21 +8,37 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
  * Painel da operação aberta: direção, stake, multiplicador, P/L atual,
  * melhor lucro atingido, valor de venda disponível, TP/SL, trailing stop,
  * estado da venda antecipada e motivo da decisão da IA.
+ *
+ * O P/L é ao vivo: a Deriv transmite o contrato aberto a cada tick
+ * (`proposal_open_contract` com subscrição) e o painel atualiza a cada
+ * tick — o selo "AO VIVO" mostra a hora da última atualização.
  */
 export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
   const open = bot.trades.filter((t) => t.status === "OPEN");
   const takeProfit = bot.contractCfg.multTakeProfit;
   const stopLoss = bot.contractCfg.multStopLoss;
+  const updatedAt = bot.openPositionUpdatedAt;
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="flex items-center justify-between text-base">
+        <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
           Operação aberta
-          {open.length > 0 && (
-            <span className="rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
-              {open.length} {open.length === 1 ? "contrato" : "contratos"}
-            </span>
-          )}
+          <span className="flex items-center gap-2">
+            {open.length > 0 && updatedAt != null && (
+              <span className="flex items-center gap-1.5 rounded-full bg-success/15 px-2 py-0.5 text-xs font-semibold text-success">
+                <span className="relative flex size-2">
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
+                  <span className="relative inline-flex size-2 rounded-full bg-success" />
+                </span>
+                AO VIVO · {new Date(updatedAt).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+              </span>
+            )}
+            {open.length > 0 && (
+              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                {open.length} {open.length === 1 ? "contrato" : "contratos"}
+              </span>
+            )}
+          </span>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
@@ -39,11 +55,14 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
             });
             return (
               <div key={t.id} className="rounded-xl border p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">{contractLabel(t.type)}</span>
+                <div className="flex items-end justify-between gap-2">
+                  <div>
+                    <div className="font-semibold">{contractLabel(t.type)}</div>
+                    <div className="text-xs text-muted-foreground">Lucro / prejuízo ao vivo</div>
+                  </div>
                   <span
                     className={cn(
-                      "tabular-nums font-semibold",
+                      "tabular-nums text-3xl font-bold tracking-tight",
                       pnl > 0 ? "text-success" : pnl < 0 ? "text-destructive" : "text-muted-foreground",
                     )}
                   >
@@ -90,7 +109,7 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
           })
         )}
         <p className="text-xs text-muted-foreground">
-          No negativo o bot aguarda a recuperação; fecha ao atingir +0,003 USD ou o Stop Loss de −0,50 USD.
+          No negativo o bot aguarda a recuperação; fecha ao atingir +0,002 USD ou o Stop Loss de −0,50 USD.
         </p>
       </CardContent>
     </Card>
