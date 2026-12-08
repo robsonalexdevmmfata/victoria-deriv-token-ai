@@ -291,7 +291,7 @@ export function ContractPanel(props: {
               />
               <p className="text-xs text-muted-foreground">
                 O bot vende quando o lucro acumulado atingir este valor. Se a faixa romper antes, perde-se o
-                stake — por isso o bot só entra com a faixa estreita e a volatilidade a acalmar.
+                stake — por isso o bot só entra com a faixa estreita e a volatilidade estável ou a acalmar.
               </p>
             </div>
             <div className="flex items-center justify-between">

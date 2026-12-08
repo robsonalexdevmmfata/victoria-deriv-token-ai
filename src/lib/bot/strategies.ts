@@ -26,7 +26,7 @@ export const STRATEGIES: { id: StrategyId; name: string; description: string }[]
     id: "accumulator",
     name: "Faixa Estreita (Acumulador)",
     description:
-      "Entra quando o preço está parado numa faixa estreita e a volatilidade está a acalmar — ideal para o ACCU crescer tick a tick.",
+      "Entra quando o preço está parado numa faixa estreita e a volatilidade está estável ou a acalmar — ideal para o ACCU crescer tick a tick.",
   },
   {
     id: "ai",
@@ -141,9 +141,16 @@ function avgAbsMove(prices: number[]): number {
 
 /**
  * Acumulador: entra só quando o preço está parado numa faixa estreita e a
- * volatilidade recente está a acalmar — é quando o ACCU tem mais hipóteses
- * de sobreviver tick a tick sem romper a faixa. Se a faixa alargar ou a
- * volatilidade subir, não entra (o ACCU perde todo o stake no rompimento).
+ * volatilidade recente está estável ou a acalmar — é quando o ACCU tem mais
+ * hipóteses de sobreviver tick a tick sem romper a faixa. Se a faixa alargar
+ * ou a volatilidade subir muito, não entra (o ACCU perde todo o stake no rompimento).
+ *
+ * Calibração para o R_100 (Volatility 100, o mais volátil): faixas de 20 ticks
+ * de 0,09%–0,28% são o comportamento normal, não "mercado a explodir" — por
+ * isso "estreita" aqui é até 0,35% em 20 ticks, com teto de segurança a 0,40%.
+ * Confiança calibrada (com volatilidade a acalmar): ~0,09% → ~86%,
+ * ~0,20% → ~73%, ~0,30% → ~64%. No modo Agressivo (mín. 70%) entra até ~0,20%;
+ * no Sniper (95%) continua exigente — só faixa muito estreita.
  */
 export function accumulator(points: PricePoint[]): Signal {
   if (points.length < 20) return none("A recolher ticks…", 0);
@@ -155,23 +162,28 @@ export function accumulator(points: PricePoint[]): Signal {
   const mRecent = avgAbsMove(prices.slice(-10));
   const mOlder = avgAbsMove(prices.slice(-30, -10));
   const calming = mOlder > 0 ? mRecent / mOlder : 1;
-  // Faixa estreita (< 0,15% em 20 ticks) e volatilidade a acalmar (< 80% da anterior).
-  const tight = relRange < 0.0015 && calming < 0.8;
+  // Faixa estreita para o R_100 (< 0,35% em 20 ticks) e volatilidade estável
+  // ou a acalmar (< 110% da anterior). Teto de segurança: nunca entrar com
+  // faixa > 0,40% nem com a volatilidade a subir muito (calming > 1,3).
+  const tight = relRange < 0.0035 && calming < 1.1;
   const confidence = Math.round(
-    clamp(55 + (1 - Math.min(relRange / 0.0015, 1)) * 25 + (1 - Math.min(calming, 1)) * 20, 0, 99),
+    clamp(55 + (1 - Math.min(relRange / 0.0035, 1)) * 30 + (1 - Math.min(calming, 1)) * 15, 0, 99),
   );
   if (!tight) {
     return {
       contractType: null,
       confidence,
-      reason: `Faixa larga (${(relRange * 100).toFixed(2)}% em 20 ticks) — sem entrada de Acumulador`,
+      reason:
+        relRange >= 0.0035
+          ? `Faixa larga (${(relRange * 100).toFixed(2)}% em 20 ticks) — sem entrada de Acumulador`
+          : `Volatilidade a subir (movimento recente ${(calming * 100).toFixed(0)}% do anterior) — sem entrada de Acumulador`,
       duration: 0,
     };
   }
   return {
     contractType: "ACCU",
     confidence,
-    reason: `Faixa estreita (${(relRange * 100).toFixed(3)}% em 20 ticks) e volatilidade a acalmar`,
+    reason: `Faixa estreita (${(relRange * 100).toFixed(3)}% em 20 ticks) e volatilidade ${calming < 1 ? "a acalmar" : "estável"}`,
     duration: 0,
   };
 }

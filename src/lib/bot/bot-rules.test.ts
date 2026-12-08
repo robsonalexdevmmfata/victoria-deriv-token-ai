@@ -49,6 +49,7 @@ import {
   saveNotifications,
   type AppNotification,
 } from "./notifications";
+import { aiAllows, aiOfflineAllows } from "./ai";
 import {
   accumulator,
   analyze,
@@ -355,6 +356,86 @@ describe("strategies", () => {
     const quotes = Array.from({ length: 25 }, (_, i) => (i % 2 === 0 ? 100 : 110));
     const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
     expect(accumulator(points).contractType).toBe(null);
+  });
+
+  it("accumulator enters on a 0.09% range — the normal R_100 band (confidence 85–90)", () => {
+    // R_100 real: faixa de 20 ticks de 0,09%–0,28% é comportamento normal.
+    // Primeiros 10 ticks com movimento maior (0,36) para a volatilidade
+    // estar a acalmar; últimos 20 numa faixa de 0,09%.
+    const quotes = [
+      ...Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 100 : 100.36)),
+      ...Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 100 : 100.09)),
+    ];
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    const sig = accumulator(points);
+    expect(sig.contractType).toBe("ACCU");
+    expect(sig.confidence).toBeGreaterThanOrEqual(85);
+    expect(sig.confidence).toBeLessThanOrEqual(90);
+  });
+
+  it("accumulator enters on a 0.20% range in Agressivo mode (confidence 70–75)", () => {
+    const quotes = [
+      ...Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 100 : 100.4)),
+      ...Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 100 : 100.2)),
+    ];
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    const sig = accumulator(points);
+    expect(sig.contractType).toBe("ACCU");
+    expect(sig.confidence).toBeGreaterThanOrEqual(70);
+    expect(sig.confidence).toBeLessThanOrEqual(75);
+    expect(passesFilter(sig, OPERATION_MODES.agressivo.min)).toBe(true);
+  });
+
+  it("accumulator on a 0.30% range scores 60–65 — below the Agressivo minimum", () => {
+    const quotes = [
+      ...Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 100 : 100.6)),
+      ...Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 100 : 100.3)),
+    ];
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    const sig = accumulator(points);
+    expect(sig.contractType).toBe("ACCU");
+    expect(sig.confidence).toBeGreaterThanOrEqual(60);
+    expect(sig.confidence).toBeLessThanOrEqual(65);
+    expect(passesFilter(sig, OPERATION_MODES.agressivo.min)).toBe(false);
+  });
+
+  it("accumulator stays out when the range exceeds the 0.40% safety ceiling", () => {
+    const quotes = Array.from({ length: 25 }, (_, i) => (i % 2 === 0 ? 100 : 100.45));
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    expect(accumulator(points).contractType).toBe(null);
+  });
+
+  it("accumulator stays out when volatility is rising sharply (calming > 1.3)", () => {
+    // Faixa estreita (0,10%), mas o movimento recente é 5x o anterior.
+    const quotes = [
+      ...Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 100 : 100.02)),
+      ...Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 100 : 100.1)),
+    ];
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    expect(accumulator(points).contractType).toBe(null);
+  });
+});
+
+describe("AI confirmation fallback when Groq is offline", () => {
+  const signal = { contractType: "ACCU" as const, confidence: 73, reason: "Faixa estreita", duration: 0 };
+  const failedVerdict = {
+    decision: "SKIP" as const,
+    confidence: 0,
+    reason: "Chave da Groq não configurada",
+    failed: true,
+  };
+
+  it("aiAllows never approves on a failed verdict", () => {
+    expect(aiAllows(signal, failedVerdict, 70, "ACCU")).toBe(false);
+  });
+
+  it("aiOfflineAllows approves from the local signal when it passes the mode filter", () => {
+    expect(aiOfflineAllows(signal, 70)).toBe(true);
+  });
+
+  it("aiOfflineAllows still blocks a local signal below the mode minimum", () => {
+    expect(aiOfflineAllows({ ...signal, confidence: 64 }, 70)).toBe(false);
+    expect(aiOfflineAllows({ ...signal, contractType: null }, 70)).toBe(false);
   });
 });
 

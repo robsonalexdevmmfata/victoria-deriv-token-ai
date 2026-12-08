@@ -175,6 +175,7 @@ export function StrategyPanel({ bot }: { bot: VictoriaBot }) {
 function AiConfirmBox({ bot }: { bot: VictoriaBot }) {
   const v = bot.lastAiVerdict;
   const approved = v && !v.failed && v.decision === v.asked && v.confidence >= bot.aiMinConfidence;
+  const aiOffline = bot.aiOffline;
   const modeDef = OPERATION_MODES[bot.operationMode];
   // No Multiplicador a IA NÃO aprova entradas — só acompanha a posição aberta.
   const isMultiplier = bot.contractMode === "multiplier";
@@ -217,6 +218,16 @@ function AiConfirmBox({ bot }: { bot: VictoriaBot }) {
             </p>
           </div>
 
+          {aiOffline && (
+            <div className="rounded-lg border border-warning/50 bg-warning/10 p-2.5 text-xs">
+              <div className="font-semibold text-warning">IA offline — operando só com sinal local</div>
+              <div className="mt-0.5 text-muted-foreground">
+                {v?.failed ? v.reason : "Chave da Groq não configurada"} — as entradas seguem o sinal
+                local, sem veredito da IA.
+              </div>
+            </div>
+          )}
+
           <div
             className={cn(
               "rounded-lg border p-2.5 text-xs",
@@ -224,14 +235,16 @@ function AiConfirmBox({ bot }: { bot: VictoriaBot }) {
                 ? "border-primary/50"
                 : approved
                   ? "border-success/50 bg-success/10"
-                  : v
-                    ? "border-destructive/40 bg-destructive/10"
-                    : "",
+                  : v?.failed
+                    ? "border-warning/50 bg-warning/10"
+                    : v
+                      ? "border-destructive/40 bg-destructive/10"
+                      : "",
             )}
           >
             <div className="flex items-center justify-between font-semibold uppercase tracking-wider text-muted-foreground">
               <span>Último veredito</span>
-              {v && !bot.aiThinking && <span className="tabular">{v.confidence}%</span>}
+              {v && !v.failed && !bot.aiThinking && <span className="tabular">{v.confidence}%</span>}
             </div>
             <div className="mt-1 text-sm font-semibold">
               {bot.aiThinking
@@ -239,7 +252,9 @@ function AiConfirmBox({ bot }: { bot: VictoriaBot }) {
                 : v
                   ? approved
                     ? `Aprovado · ${contractLabel(v.asked)}`
-                    : `Recusado${v.decision !== "SKIP" && v.decision !== v.asked ? ` · preferia ${contractLabel(v.decision)}` : ""}`
+                    : v.failed
+                      ? "IA offline — sem veredito"
+                      : `Recusado${v.decision !== "SKIP" && v.decision !== v.asked ? ` · preferia ${contractLabel(v.decision)}` : ""}`
                   : "Ainda sem pedidos"}
             </div>
             {v && !bot.aiThinking && <div className="text-muted-foreground">{v.reason}</div>}

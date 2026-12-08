@@ -349,7 +349,7 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
         <p className="text-xs text-muted-foreground">
           O Acumulador cresce {(growthRate * 100).toFixed(0)}% por tick enquanto o preço fica dentro da faixa.
           Se o preço tocar numa barreira, o contrato perde o stake — o bot só entra com a faixa estreita e a
-          volatilidade a acalmar, e vende ao atingir o take profit.
+          volatilidade estável ou a acalmar, e vende ao atingir o take profit.
         </p>
       </CardContent>
     </Card>

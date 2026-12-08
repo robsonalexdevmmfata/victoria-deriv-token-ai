@@ -58,7 +58,7 @@ import {
   withinSchedule,
   type RiskConfig,
 } from "@/lib/bot/risk";
-import { aiAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
+import { aiAllows, aiOfflineAllows, canAskAi, summarizeTicks, type AiVerdict } from "@/lib/bot/ai";
 import { analysisScopeForMode } from "@/lib/bot/accumulator";
 import { confirmTrade } from "@/lib/ai/trade-confirm.functions";
 import { guardianDecision, type CloseReason } from "@/lib/bot/guardian";
@@ -184,6 +184,13 @@ export function useVictoriaBot() {
   );
   const [lastAiVerdict, setLastAiVerdict] = useState<(AiVerdict & { at: number; asked: string }) | null>(null);
   const [aiThinking, setAiThinking] = useState(false);
+  /**
+   * IA offline: true depois de um veredito falhado (sem chave Groq, limite
+   * de pedidos, timeout) — nesse caso a entrada segue pelo sinal local e o
+   * painel avisa "IA offline — operando só com sinal local". Volta a false
+   * quando um veredito válido chega.
+   */
+  const [aiOffline, setAiOffline] = useState(false);
 
   // --- market
   const [symbol, setSymbolState] = useState("R_100");
@@ -963,16 +970,30 @@ export function useVictoriaBot() {
           );
           setAiThinking(false);
           setLastAiVerdict({ ...verdict, at: Date.now(), asked: tradeType });
-          if (!aiAllows(signal, verdict, aiMin, tradeType)) {
+          if (verdict.failed) {
+            // IA offline (sem chave Groq / indisponível): NÃO bloquear a
+            // entrada — fallback para o sinal local, que já passou nos
+            // filtros do modo (passesFilter + confiança mínima). Nunca
+            // apresentar isto como veredito da IA: o log e o painel dizem
+            // "IA offline — entrada pelo sinal local".
+            setAiOffline(true);
+            if (!aiOfflineAllows(signal, mc)) {
+              logDecision("skip", `IA offline (${verdict.reason}) — sinal local abaixo do mínimo ${mc}%`);
+              setBusyBoth(false);
+              return;
+            }
+            logDecision("info", `IA offline (${verdict.reason}) — entrada pelo sinal local`);
+          } else if (!aiAllows(signal, verdict, aiMin, tradeType)) {
+            setAiOffline(false);
             aiRejectedAtRef.current = Date.now();
             logDecision(
               "skip",
-              verdict.failed
-                ? `IA indisponível — ${verdict.reason}`
-                : `IA recusou (${verdict.confidence}% < mínimo ${aiMin}%) — ${verdict.reason}`,
+              `IA recusou (${verdict.confidence}% < mínimo ${aiMin}%) — ${verdict.reason}`,
             );
             setBusyBoth(false);
             return;
+          } else {
+            setAiOffline(false);
           }
           aiRejectedAtRef.current = null;
         }
@@ -1388,7 +1409,7 @@ export function useVictoriaBot() {
       janelaAnalise: analysisWindow,
       pontuacaoAtual: lastScore,
       diario: journalSummary,
-      confirmacaoIA: { ativa: aiConfirm, confiancaMinima: aiMinConfidence, ultimoVeredito: lastAiVerdict },
+      confirmacaoIA: { ativa: aiConfirm, confiancaMinima: aiMinConfidence, ultimoVeredito: lastAiVerdict, offline: aiOffline },
       gestaoRisco: risk,
       pausaAte: pausedUntil,
       modoContrato: contractMode,
@@ -1417,6 +1438,7 @@ export function useVictoriaBot() {
       aiConfirm,
       aiMinConfidence,
       lastAiVerdict,
+      aiOffline,
       risk,
       pausedUntil,
       contractMode,
@@ -1495,6 +1517,7 @@ export function useVictoriaBot() {
     aiMinConfidence,
     setAiMinConfidence,
     lastAiVerdict,
+    aiOffline,
     aiThinking,
     lastScore,
     journal,
