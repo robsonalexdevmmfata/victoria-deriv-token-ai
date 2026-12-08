@@ -113,6 +113,15 @@ export interface TradeRow {
   status: "OPEN" | "WIN" | "LOSS";
   /** Payout máximo informado pela Deriv na proposta (ACCU). */
   maxPayout: number | null;
+  /**
+   * Barreiras reais do Acumulador ao vivo (`proposal_open_contract`:
+   * `high_barrier`/`low_barrier` da Deriv). null = ainda sem leitura ao
+   * vivo — nesse caso vale a tabela medida do símbolo, se houver.
+   */
+  barrierHigh?: number | null;
+  barrierLow?: number | null;
+  /** Duração máxima em ticks informada na proposta (`maximum_ticks`, ACCU). */
+  maxTicks?: number | null;
   /** true quando o contrato foi vendido antecipado pelo bot (TP/SL). */
   soldEarly: boolean;
   /** Melhor lucro atingido enquanto o contrato esteve aberto (Guardian). */
@@ -404,8 +413,15 @@ export function useVictoriaBot() {
       {
         stake: number;
         mode: ContractMode;
+        /** Símbolo da ordem (para a barreira certa do Acumulador). */
+        symbol: string;
         takeProfit: number | null;
         stopLoss: number | null;
+        /** Barreiras reais ao vivo (`proposal_open_contract`, ACCU). */
+        barrierHigh: number | null;
+        barrierLow: number | null;
+        /** Duração máxima em ticks da proposta (ACCU). */
+        maxTicks: number | null;
         sellRequested?: boolean;
         /** Melhor lucro atingido (Guardian). */
         peakProfit: number;
@@ -523,6 +539,24 @@ export function useVictoriaBot() {
       const profit = num(c.profit);
       const sellPrice = num(c.bid_price) ?? num(c.current_value);
       const sold = c.is_sold === 1;
+      // Barreiras reais do Acumulador ao vivo (`proposal_open_contract`):
+      // quando chegam, substituem a tabela — é a fonte autoritária, e é
+      // a única fonte para símbolos sem medição (ex.: R_100).
+      const liveHigh = num(c.high_barrier);
+      const liveLow = num(c.low_barrier);
+      if (tracked.mode === "accumulator" && liveHigh != null && liveLow != null) {
+        tracked.barrierHigh = liveHigh;
+        tracked.barrierLow = liveLow;
+      }
+      // P/L final ÚNICO do fecho: o `profit` da Deriv é a autoridade; sem
+      // ele, usa-se o preço de venda final menos o stake; sem isso, o
+      // último P/L ao vivo. Antes, o diário usava `profit ?? 0` e a tabela
+      // de operações mantinha o último P/L ao vivo — os dois divergiam
+      // (ex.: fecho sem `profit` registava 0 no diário e +0,19 na tabela).
+      // Agora operações, diário, estatísticas do dia e log usam este valor.
+      const finalSellPrice = num(c.sell_price) ?? sellPrice;
+      const finalPnl =
+        profit ?? (finalSellPrice != null ? round4(finalSellPrice - tracked.stake) : null);
 
       setTrades((rows) =>
         rows.map((r) =>
@@ -531,10 +565,12 @@ export function useVictoriaBot() {
                 ...r,
                 entry: entry ?? r.entry,
                 exit: exit ?? r.exit,
-                pnl: profit ?? r.pnl,
+                pnl: sold ? (finalPnl ?? r.pnl) : (profit ?? r.pnl),
                 peakProfit: profit != null ? Math.max(r.peakProfit, profit) : r.peakProfit,
                 sellPrice: sellPrice ?? r.sellPrice,
-                status: sold ? ((profit ?? 0) > 0 ? "WIN" : "LOSS") : "OPEN",
+                barrierHigh: tracked.barrierHigh ?? r.barrierHigh ?? null,
+                barrierLow: tracked.barrierLow ?? r.barrierLow ?? null,
+                status: sold ? (finalPnl != null && finalPnl > 0 ? "WIN" : "LOSS") : "OPEN",
                 soldEarly: sold ? (tracked.sellRequested ?? false) : r.soldEarly,
                 closeReason: sold ? (tracked.closeReason ?? r.closeReason) : r.closeReason,
               }
@@ -591,9 +627,15 @@ export function useVictoriaBot() {
               shouldExitAccuEarly({
                 entrySpot: entry,
                 growthRate: cc.growthRate,
+                symbol: tracked.symbol,
                 takeProfit: tracked.takeProfit,
                 currentQuote: lastTick.quote,
                 pnl: profit,
+                liveBarriers:
+                  tracked.barrierHigh != null && tracked.barrierLow != null
+                    ? { low: tracked.barrierLow, high: tracked.barrierHigh }
+                    : null,
+                liveMaxTicks: tracked.maxTicks,
               });
             if ((earlySell || barrierExit) && Date.now() >= tracked.sellRetryAt) {
               tracked.sellRequested = true;
@@ -622,7 +664,7 @@ export function useVictoriaBot() {
       nextOpenAtRef.current = Date.now() + REOPEN_DELAY_MS;
       if (msg.subscription?.id) socketRef.current?.fire({ forget: msg.subscription.id });
 
-      const pnl = profit ?? 0;
+      const pnl = finalPnl ?? 0;
       const lost = pnl <= 0;
       resetDailyIfNeeded();
       // Precisão de 4 casas: lucros de 0,002 não podem ser arredondados para 2 casas.
@@ -734,13 +776,18 @@ export function useVictoriaBot() {
       const b = bought.buy;
       if (!b) throw new Error("Compra não confirmada");
       const maxPayout = prop.proposal.contract_details?.maximum_payout ?? null;
+      const maxTicks = prop.proposal.contract_details?.maximum_ticks ?? null;
       const tp = cm === "multiplier" ? cc.multTakeProfit : cm === "accumulator" ? cc.accuTakeProfit : null;
       const sl = cm === "multiplier" ? cc.multStopLoss : cm === "accumulator" ? cc.accuStopLoss : null;
       openContractsRef.current.set(b.contract_id, {
         stake: b.buy_price,
         mode: cm,
+        symbol: symbolRef.current,
         takeProfit: tp,
         stopLoss: sl,
+        barrierHigh: null,
+        barrierLow: null,
+        maxTicks,
         peakProfit: 0,
         lastProfit: null,
         declines: 0,
@@ -763,6 +810,9 @@ export function useVictoriaBot() {
             pnl: null,
             status: "OPEN" as const,
             maxPayout,
+            barrierHigh: null,
+            barrierLow: null,
+            maxTicks,
             soldEarly: false,
             peakProfit: 0,
             sellPrice: null,
@@ -923,7 +973,12 @@ export function useVictoriaBot() {
         logDecision("skip", vg.reason);
         return;
       }
-      signal = analyze(s, ticksRef.current, w, cc.tickDuration);
+      signal = analyze(s, ticksRef.current, w, cc.tickDuration, {
+        symbol: symbolRef.current,
+        growthRate: cc.growthRate,
+        stake: r.stake,
+        takeProfit: cc.accuTakeProfit,
+      });
       setLastSignal(signal);
       if (!passesFilter(signal, mc) || !signal.contractType) {
         logDecision(
@@ -1105,6 +1160,12 @@ export function useVictoriaBot() {
                 ticksRef.current,
                 cfgRef.current.analysisWindow,
                 cfgRef.current.contractCfg.tickDuration,
+                {
+                  symbol: symbolRef.current,
+                  growthRate: cfgRef.current.contractCfg.growthRate,
+                  stake: cfgRef.current.risk.stake,
+                  takeProfit: cfgRef.current.contractCfg.accuTakeProfit,
+                },
               ),
             );
           break;

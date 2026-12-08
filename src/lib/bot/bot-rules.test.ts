@@ -59,6 +59,7 @@ import {
   STRATEGIES_BY_MODE,
 } from "./strategies";
 import {
+  accumulatorBarrierSpec,
   accumulatorBarriers,
   accumulatorProgress,
   accumulatorTicksElapsed,
@@ -200,7 +201,8 @@ describe("contract proposals", () => {
     const p = buildProposalParams({ ...base, mode: "accumulator", direction: "ACCU" });
     expect(p).toMatchObject({
       contract_type: "ACCU",
-      growth_rate: 0.03,
+      // Padrão 1% desde 08/12/2026 (era 3%): barreira mais larga, 250 ticks.
+      growth_rate: 0.01,
       limit_order: { take_profit: 0.21 },
     });
     expect(p).not.toHaveProperty("duration");
@@ -448,6 +450,47 @@ describe("strategies", () => {
     ];
     const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
     expect(accumulator(points).contractType).toBe(null);
+  });
+
+  it("accumulator with a measured symbol enters only on calm ticks (1% on 1HZ100V)", () => {
+    // Últimos 20 ticks com passos de 0,15 pts a 2341 (movimento médio ~15%
+    // da barreira de 1%) — faixa estreita E ticks calmos.
+    const quotes = (() => {
+      const out: number[] = [2341];
+      for (let i = 1; i < 10; i++) out.push(out[i - 1]! + (i % 2 === 0 ? 0.6 : -0.6));
+      for (let i = 10; i < 30; i++) out.push(out[i - 1]! + 0.15);
+      return out;
+    })();
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    const sig = accumulator(points, { symbol: "1HZ100V", growthRate: 0.01, stake: 1, takeProfit: 0.21 });
+    expect(sig.contractType).toBe("ACCU");
+    expect(sig.reason).toContain("Ticks calmos");
+  });
+
+  it("accumulator with a measured symbol stays out on agitated ticks (1% on 1HZ100V)", () => {
+    // Faixa estreita (0,6 pts), mas cada tick anda 0,6 pts — ~59% da
+    // barreira de 1%. A 1% a ordem fica ~20 ticks exposta: sem entrada.
+    const quotes = (() => {
+      const out: number[] = [2341];
+      for (let i = 1; i < 30; i++) out.push(out[i - 1]! + (i % 2 === 0 ? 0.6 : -0.6));
+      return out;
+    })();
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    const sig = accumulator(points, { symbol: "1HZ100V", growthRate: 0.01, stake: 1, takeProfit: 0.21 });
+    expect(sig.contractType).toBe(null);
+    expect(sig.reason).toContain("agitados");
+  });
+
+  it("accumulator without a measured symbol (R_100) keeps the old range-only rules", () => {
+    const quotes = (() => {
+      const out: number[] = [2341];
+      for (let i = 1; i < 30; i++) out.push(out[i - 1]! + (i % 2 === 0 ? 0.6 : -0.6));
+      return out;
+    })();
+    const points = quotes.map((quote) => ({ quote, pipSize: 2 }));
+    // Sem barreira medida não há filtro de ticks calmos — a faixa estreita chega.
+    expect(accumulator(points, { symbol: "R_100", growthRate: 0.01 }).contractType).toBe("ACCU");
+    expect(accumulator(points).contractType).toBe("ACCU");
   });
 });
 
@@ -1036,44 +1079,56 @@ describe("accumulator chart + single-symbol analysis scope (ACCU)", () => {
     expect(accu.label).not.toContain("R_100");
   });
 
-  it("barriers are entry ± growth rate (3% on R_100)", () => {
-    const b = accumulatorBarriers(1000, 0.03);
-    expect(b.low).toBeCloseTo(970, 9);
-    expect(b.high).toBeCloseTo(1030, 9);
-    expect(b.halfRange).toBeCloseTo(30, 9);
+  it("barriers are the REAL per-symbol barrier (3% on Volatility 100 (1s) at 2341)", () => {
+    // 3% no 1HZ100V: ±0,03797% × 2341 = ±0,889 pontos — não entrada ±3% (±70 pts).
+    const b = accumulatorBarriers(2341, 0.03, "1HZ100V");
+    expect(b).not.toBeNull();
+    expect(b!.low).toBeCloseTo(2341 - 0.889, 3);
+    expect(b!.high).toBeCloseTo(2341 + 0.889, 3);
+    expect(b!.halfRange).toBeCloseTo(0.889, 3);
+    expect(b!.barrierPct).toBeCloseTo(0.0003797, 7);
+    expect(b!.maxTicks).toBe(85);
+  });
+
+  it("no measured barrier for unmeasured symbols (R_100) — never invent one", () => {
+    expect(accumulatorBarriers(1000, 0.03, "R_100")).toBeNull();
+    expect(accumulatorBarrierSpec("R_100", 0.03)).toBeNull();
   });
 
   it("clamps an out-of-range growth rate to 1–5%", () => {
-    expect(accumulatorBarriers(1000, 0.5).high).toBeCloseTo(1050, 9);
-    expect(accumulatorBarriers(1000, 0).low).toBeCloseTo(990, 9);
+    expect(accumulatorBarriers(1000, 0.5, "1HZ100V")!.high).toBeCloseTo(1000.3391, 4);
+    expect(accumulatorBarriers(1000, 0, "1HZ100V")!.low).toBeCloseTo(999.5669, 4);
   });
 
-  it("progress: growth %, distance to barrier and progress to take profit", () => {
+  it("progress: growth %, distance to the REAL barrier and progress to take profit", () => {
     const p = accumulatorProgress({
-      entrySpot: 1000,
+      entrySpot: 2341,
       stake: 1,
       growthRate: 0.03,
+      symbol: "1HZ100V",
       takeProfit: 1,
-      currentQuote: 1010,
+      currentQuote: 2341.5,
       pnl: 0.5,
       ticksElapsed: 10,
     });
     expect(p.growthPct).toBeCloseTo(50, 9);
     expect(p.progressToTp).toBeCloseTo(0.5, 9);
-    // Preço a 1010: a 20 da barreira superior (1030) e a 40 da inferior — a mais próxima é a superior.
+    expect(p.barrierKnown).toBe(true);
+    // Preço a 2341,5: a 0,389 da barreira superior (2341,889) e a 1,389 da inferior — a mais próxima é a superior.
     expect(p.nearestBarrier).toBe("high");
-    expect(p.distanceToBarrierPct).toBeCloseTo((20 / 30) * 100, 9);
+    expect(p.distanceToBarrierPct).toBeCloseTo((0.389 / 0.889) * 100, 0);
     expect(p.atRisk).toBe(false);
     expect(p.breached).toBe(false);
   });
 
-  it("flags at-risk when the price is within 25% of the half-range from a barrier", () => {
+  it("flags at-risk when the price is within 25% of the REAL half-range from a barrier", () => {
     const p = accumulatorProgress({
-      entrySpot: 1000,
+      entrySpot: 2341,
       stake: 1,
       growthRate: 0.03,
+      symbol: "1HZ100V",
       takeProfit: 1,
-      currentQuote: 1025,
+      currentQuote: 2341.8,
       pnl: 0.8,
       ticksElapsed: 20,
     });
@@ -1081,18 +1136,37 @@ describe("accumulator chart + single-symbol analysis scope (ACCU)", () => {
     expect(p.breached).toBe(false);
   });
 
-  it("flags breached when the price leaves the range", () => {
+  it("flags breached when the price leaves the REAL range", () => {
     const p = accumulatorProgress({
-      entrySpot: 1000,
+      entrySpot: 2341,
       stake: 1,
       growthRate: 0.03,
+      symbol: "1HZ100V",
       takeProfit: 1,
-      currentQuote: 1031,
+      currentQuote: 2342.0,
       pnl: -1,
       ticksElapsed: 5,
     });
     expect(p.breached).toBe(true);
     expect(p.distanceToBarrierPct).toBe(0);
+  });
+
+  it("without a known barrier (R_100) the risk stays neutral but TP progress works", () => {
+    const p = accumulatorProgress({
+      entrySpot: 1000,
+      stake: 1,
+      growthRate: 0.03,
+      symbol: "R_100",
+      takeProfit: 1,
+      currentQuote: 1005,
+      pnl: 0.5,
+      ticksElapsed: 10,
+    });
+    expect(p.barrierKnown).toBe(false);
+    expect(p.distanceToBarrierPct).toBeNull();
+    expect(p.atRisk).toBe(false);
+    expect(p.breached).toBe(false);
+    expect(p.progressToTp).toBeCloseTo(0.5, 9);
   });
 
   it("counts ticks elapsed since the order opened", () => {

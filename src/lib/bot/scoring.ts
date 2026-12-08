@@ -25,6 +25,7 @@
  */
 
 import { analyzeMarket, type MarketContext } from "./filters";
+import { rsi } from "./indicators";
 import type { PricePoint } from "./strategies";
 
 export type ScoreClassification =
@@ -78,22 +79,6 @@ function ema(prices: number[], period: number): number {
     value = prices[i]! * k + value * (1 - k);
   }
   return value;
-}
-
-function rsi(prices: number[], period = 14): number {
-  if (prices.length < period + 1) return 50;
-  let gains = 0;
-  let losses = 0;
-  for (let i = prices.length - period; i < prices.length; i++) {
-    const d = prices[i]! - prices[i - 1]!;
-    if (d > 0) gains += d;
-    else losses -= d;
-  }
-  const avgGain = gains / period;
-  const avgLoss = losses / period;
-  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
-  const rs = avgGain / avgLoss;
-  return 100 - 100 / (1 + rs);
 }
 
 /** ATR aproximado com ticks (sem OHLC): média de |Δ| dos últimos 14 ticks. */
@@ -153,7 +138,9 @@ export function scoreMarket(points: PricePoint[]): MarketScore {
   const ema9 = ema(prices, 9);
   const ema21 = ema(prices, 21);
   const slopePct = last !== 0 ? ((ema9 - ema21) / Math.abs(last)) * 100 : 0;
-  const rsi14 = rsi(prices, 14);
+  // RSI 14 — a mesma função de `indicators.ts` (fonte única): o painel e
+  // a IA nunca podem divergir. Aqui há sempre ≥ 30 preços (ver acima).
+  const rsi14 = rsi(prices, 14) ?? 50;
   const atr14 = atr(prices, 14);
   const bb = bollingerStats(prices, 20);
   const momentum5 = roc(prices, 5);

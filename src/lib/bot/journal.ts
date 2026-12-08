@@ -69,6 +69,8 @@ export interface JournalSummary {
   closed: number;
   wins: number;
   winRate: number;
+  /** P/L TOTAL das fechadas (soma) — não confundir com a média por operação. */
+  totalPnl: number;
   avgPnl: number;
   avgPeakProfit: number;
   /** Por classificação de mercado (só fechadas). */
@@ -108,12 +110,18 @@ function summarizeGroup(entries: JournalEntry[], keyFn: (e: JournalEntry) => str
 export function summarizeJournal(entries: JournalEntry[]): JournalSummary {
   const closed = entries.filter((e) => e.status !== "OPEN");
   const wins = closed.filter((e) => e.status === "WIN").length;
+  // Total e média usam a MESMA soma — o total é a soma das fechadas, a
+  // média é o total / nº de fechadas. Antes o resumo só expunha a média,
+  // e o painel não mostrava o total — o valor lido como "P/L do diário"
+  // era a média por operação, não o total.
+  const totalPnl = closed.reduce((a, e) => a + (e.pnl ?? 0), 0);
   return {
     total: entries.length,
     closed: closed.length,
     wins,
     winRate: closed.length ? Math.round((wins / closed.length) * 100) : 0,
-    avgPnl: closed.length ? round2(closed.reduce((a, e) => a + (e.pnl ?? 0), 0) / closed.length) : 0,
+    totalPnl: Math.round(totalPnl * 10000) / 10000,
+    avgPnl: closed.length ? round2(totalPnl / closed.length) : 0,
     avgPeakProfit: entries.length
       ? round2(entries.reduce((a, e) => a + e.peakProfit, 0) / entries.length)
       : 0,

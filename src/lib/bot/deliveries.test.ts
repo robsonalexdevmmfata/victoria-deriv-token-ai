@@ -16,11 +16,22 @@ import {
   ACCU_EARLY_EXIT_BARRIER_ZONE_PCT,
   ACCU_EARLY_EXIT_MIN_TP_FRACTION,
   accumulatorProgress,
+  DEFAULT_ACCU_GROWTH_RATE,
   shouldExitAccuEarly,
 } from "./accumulator";
+import { summarizeJournal, type JournalEntry } from "./journal";
+import { marketTemperature } from "./market-temperature";
+import {
+  formatRealMarketCode,
+  loadRealWatchlist,
+  REAL_MARKETS,
+  isRealMarketCode,
+  realMarketName,
+  saveRealWatchlist,
+} from "./real-markets";
+import { scoreMarket } from "./scoring";
 import { loadTrades, saveTrades, summarizeTrades, type TradesSummary } from "./trades-store";
 import { bollinger, computeIndicators, macd, rsi } from "./indicators";
-import { REAL_MARKETS, isRealMarketCode, realMarketName } from "./real-markets";
 import type { TradeRow } from "@/hooks/use-victoria-bot";
 
 const fakeStorage = () => {
@@ -94,12 +105,19 @@ describe("ENTREGA 1 — fecho rápido do Acumulador (TP Stop 0,21)", () => {
   });
 });
 
-describe("ENTREGA 1 — saída antecipada por aproximação da barreira", () => {
-  // Entrada 1000, growth 3% → barreiras 970/1030. Preço a 1025 está a 5
-  // de 1030 = 16,7% da meia-faixa → zona de risco (< 25%).
-  const base = { entrySpot: 1000, growthRate: 0.03, takeProfit: 0.21, currentQuote: 1025 };
+describe("ENTREGA 1 — saída antecipada por aproximação da barreira REAL", () => {
+  // Entrada 2341, growth 3% no Volatility 100 (1s) → barreira ±0,03797% =
+  // ±0,889 pts (2340,111 / 2341,889). Preço a 2341,8 está a 0,089 da
+  // barreira superior = 10% da meia-faixa REAL → zona de risco (< 25%).
+  const base = {
+    entrySpot: 2341,
+    growthRate: 0.03,
+    symbol: "1HZ100V",
+    takeProfit: 0.21,
+    currentQuote: 2341.8,
+  };
 
-  it("vende o lucro parcial quando o preço encosta na barreira", () => {
+  it("vende o lucro parcial quando o preço encosta na barreira REAL", () => {
     expect(shouldExitAccuEarly({ ...base, pnl: 0.15 })).toBe(true); // ≥ metade do TP (0,105)
     expect(shouldExitAccuEarly({ ...base, pnl: 0.21 })).toBe(true);
   });
@@ -110,25 +128,32 @@ describe("ENTREGA 1 — saída antecipada por aproximação da barreira", () => 
   });
 
   it("segura com lucro parcial quando o preço está longe da barreira", () => {
-    // Preço a 1005: a 25 da barreira superior = 83% da meia-faixa (seguro).
-    expect(shouldExitAccuEarly({ ...base, currentQuote: 1005, pnl: 0.15 })).toBe(false);
+    // Preço a 2341,1: a 0,789 da barreira superior = 88,8% da meia-faixa (seguro).
+    expect(shouldExitAccuEarly({ ...base, currentQuote: 2341.1, pnl: 0.15 })).toBe(false);
   });
 
   it("não vende no negativo nem com a faixa já rompida", () => {
     expect(shouldExitAccuEarly({ ...base, pnl: -0.5 })).toBe(false);
-    expect(shouldExitAccuEarly({ ...base, currentQuote: 1031, pnl: 0.15 })).toBe(false);
+    expect(shouldExitAccuEarly({ ...base, currentQuote: 2342.0, pnl: 0.15 })).toBe(false);
   });
 
-  it("constantes da regra: metade do TP e zona de 25% da meia-faixa", () => {
+  it("não dispara sem barreira conhecida (R_100 sem leitura ao vivo)", () => {
+    expect(
+      shouldExitAccuEarly({ ...base, symbol: "R_100", entrySpot: 480, currentQuote: 480.1, pnl: 0.15 }),
+    ).toBe(false);
+  });
+
+  it("constantes da regra: metade do TP e zona de 25% da meia-faixa REAL", () => {
     expect(ACCU_EARLY_EXIT_MIN_TP_FRACTION).toBe(0.5);
     expect(ACCU_EARLY_EXIT_BARRIER_ZONE_PCT).toBe(25);
-    // Coerência com o progresso: a 1025 a distância é < 25% (atRisk).
+    // Coerência com o progresso: a 2341,8 a distância é < 25% (atRisk).
     const p = accumulatorProgress({
-      entrySpot: 1000,
+      entrySpot: 2341,
       stake: 1,
       growthRate: 0.03,
+      symbol: "1HZ100V",
       takeProfit: 0.21,
-      currentQuote: 1025,
+      currentQuote: 2341.8,
       pnl: 0.15,
       ticksElapsed: 5,
     });
@@ -275,17 +300,23 @@ describe("ENTREGA 3 — indicadores dos mercados reais", () => {
 });
 
 describe("ENTREGA 3 — lista de mercados reais (não OTC)", () => {
-  it("inclui EUR/USD, GBP/USD, BTC/USD, ETH/USD e ADA/USD com códigos Deriv", () => {
+  it("inclui EUR/USD, GBP/USD, BTC/USD e ETH/USD com códigos Deriv", () => {
     const codes = REAL_MARKETS.map((m) => m.code);
     expect(codes).toContain("frxEURUSD");
     expect(codes).toContain("frxGBPUSD");
     expect(codes).toContain("cryBTCUSD");
     expect(codes).toContain("cryETHUSD");
-    expect(codes).toContain("cryADAUSD");
-    expect(codes).toContain("crySOLUSD");
     // ADA é ADA/USD na Deriv (não ADA/USDT): não há código USDT na lista.
     expect(codes.some((c) => c.toUpperCase().includes("USDT"))).toBe(false);
-    expect(realMarketName("cryADAUSD")).toBe("ADA/USD");
+  });
+
+  it("ADA/USD e SOL/USD foram removidos — não são subjacentes de opções na Deriv", () => {
+    // Existem como CFD no MT5, mas o `active_symbols` da API de opções não
+    // os devolve — o painel marcava-os "não listado pela Deriv".
+    const codes = REAL_MARKETS.map((m) => m.code);
+    expect(codes).not.toContain("cryADAUSD");
+    expect(codes).not.toContain("crySOLUSD");
+    expect(REAL_MARKETS.length).toBe(6);
   });
 
   it("nenhum símbolo é OTC/sintético (sem R_ nem 1HZ)", () => {
@@ -301,5 +332,129 @@ describe("ENTREGA 3 — lista de mercados reais (não OTC)", () => {
   it("cobre Forex e cripto", () => {
     expect(REAL_MARKETS.filter((m) => m.kind === "forex").length).toBeGreaterThanOrEqual(2);
     expect(REAL_MARKETS.filter((m) => m.kind === "crypto").length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("CORREÇÃO — P/L total do Diário (não a média)", () => {
+  const entry = (over: Partial<JournalEntry>): JournalEntry => ({
+    id: 1,
+    at: 1_700_000_000_000,
+    symbol: "R_100",
+    mode: "accumulator",
+    direction: "ACCU",
+    stake: 1,
+    score: 80,
+    classification: "lateral",
+    aiDecision: null,
+    aiConfidence: null,
+    aiReason: null,
+    peakProfit: 0,
+    pnl: null,
+    status: "WIN",
+    closeReason: null,
+    ...over,
+  });
+
+  it("o resumo expõe o total (soma) e a média separados", () => {
+    // Sessão ao vivo 08/12/2026: 22 vitórias de +0,23 e 8 derrotas de -1,00.
+    const entries = [
+      ...Array.from({ length: 22 }, (_, i) => entry({ id: i + 1, pnl: 0.23, status: "WIN" as const })),
+      ...Array.from({ length: 8 }, (_, i) => entry({ id: 100 + i, pnl: -1, status: "LOSS" as const })),
+    ];
+    const s = summarizeJournal(entries);
+    expect(s.closed).toBe(30);
+    expect(s.totalPnl).toBeCloseTo(22 * 0.23 - 8, 9);
+    expect(s.avgPnl).toBeCloseTo((22 * 0.23 - 8) / 30, 2);
+    // A média (-0,10) NÃO é o total (-2,94) — o painel mostra os dois.
+    expect(s.totalPnl).not.toBeCloseTo(s.avgPnl, 1);
+  });
+
+  it("o total soma as antigas e a sessão (-0,19 + -2,94 = -3,13)", () => {
+    const entries = [
+      entry({ id: 1, pnl: -0.19, status: "LOSS" as const }),
+      ...Array.from({ length: 22 }, (_, i) => entry({ id: 10 + i, pnl: 0.23, status: "WIN" as const })),
+      ...Array.from({ length: 8 }, (_, i) => entry({ id: 100 + i, pnl: -1, status: "LOSS" as const })),
+    ];
+    expect(summarizeJournal(entries).totalPnl).toBeCloseTo(-3.13, 9);
+  });
+});
+
+describe("CORREÇÃO — RSI de fonte única (painel e IA)", () => {
+  it("computeIndicators e scoreMarket dão o mesmo RSI 14 nos mesmos ticks", () => {
+    const rising = Array.from({ length: 60 }, (_, i) => 100 + i * 0.3 + (i % 3) * 0.1);
+    const panel = computeIndicators(rising).rsi14;
+    const ai = scoreMarket(rising.map((q) => ({ quote: q, pipSize: 2 }))).indicators.rsi14;
+    expect(panel).not.toBeNull();
+    expect(ai).toBeCloseTo(panel!, 0);
+  });
+
+  it("o RSI é 100 só com subidas e 0 só com descidas nos últimos 14 ticks", () => {
+    const up = Array.from({ length: 30 }, (_, i) => 100 + i);
+    const down = Array.from({ length: 30 }, (_, i) => 200 - i);
+    expect(computeIndicators(up).rsi14).toBe(100);
+    expect(computeIndicators(down).rsi14).toBe(0);
+    expect(scoreMarket(up.map((q) => ({ quote: q, pipSize: 2 }))).indicators.rsi14).toBe(100);
+    expect(scoreMarket(down.map((q) => ({ quote: q, pipSize: 2 }))).indicators.rsi14).toBe(0);
+  });
+});
+
+describe("CRESCIMENTO PADRÃO 1% — a taxa não muda o stake", () => {
+  it("o padrão é 1% (era 3%)", () => {
+    expect(DEFAULT_CONTRACT_CONFIG.growthRate).toBe(0.01);
+    expect(DEFAULT_ACCU_GROWTH_RATE).toBe(0.01);
+    expect(DEFAULT_CONTRACT_CONFIG.accuTakeProfit).toBe(0.21);
+  });
+
+  it("a proposta leva o mesmo stake em qualquer taxa", () => {
+    const base = { mode: "accumulator" as const, direction: "ACCU" as const, stake: 1, currency: "USD", symbol: "1HZ100V" };
+    const p1 = buildProposalParams({ ...base, contract: { ...DEFAULT_CONTRACT_CONFIG, growthRate: 0.01 } });
+    const p5 = buildProposalParams({ ...base, contract: { ...DEFAULT_CONTRACT_CONFIG, growthRate: 0.05 } });
+    expect(p1.amount).toBe(1);
+    expect(p5.amount).toBe(1);
+    expect(p1.growth_rate).toBe(0.01);
+    expect(p5.growth_rate).toBe(0.05);
+  });
+});
+
+describe("TEMPERATURA DO MERCADO (mercados reais)", () => {
+  it("subida constante com RSI alto → Quente, sentimento compra", () => {
+    const rising = Array.from({ length: 60 }, (_, i) => 100 + i * 0.3);
+    const t = marketTemperature(rising);
+    expect(t).not.toBeNull();
+    expect(t!.temperature).toBe("Quente");
+    expect(t!.sentiment).toBe("compra");
+    expect(t!.rsi14).toBeGreaterThan(65);
+  });
+
+  it("mercado a acalmar com RSI neutro → Frio", () => {
+    const prices = [
+      ...Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? 100 : 100.5)),
+      ...Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 100.2 : 100.25)),
+    ];
+    const t = marketTemperature(prices);
+    expect(t).not.toBeNull();
+    expect(t!.temperature).toBe("Frio");
+    expect(t!.volRatio).toBeLessThan(0.7);
+  });
+
+  it("sem 30 preços não há temperatura", () => {
+    expect(marketTemperature([100, 101, 102])).toBeNull();
+  });
+});
+
+describe("WATCHLIST DE MERCADOS REAIS — nomes e persistência", () => {
+  it("formata códigos Deriv em nomes (frxEURUSD → EUR/USD)", () => {
+    expect(formatRealMarketCode("frxEURUSD")).toBe("EUR/USD");
+    expect(formatRealMarketCode("cryBTCUSD")).toBe("BTC/USD");
+    expect(formatRealMarketCode("crySOLUSD")).toBe("SOL/USD");
+    expect(realMarketName("frxEURUSD")).toBe("EUR/USD");
+  });
+
+  it("a watchlist padrão é EUR/USD + BTC/USD e persiste", () => {
+    const storage = fakeStorage();
+    expect(loadRealWatchlist(storage)).toEqual(["frxEURUSD", "cryBTCUSD"]);
+    saveRealWatchlist(["cryETHUSD", "frxGBPUSD", "cryBTCUSD"], storage);
+    expect(loadRealWatchlist(storage)).toEqual(["cryETHUSD", "frxGBPUSD", "cryBTCUSD"]);
+    expect(loadRealWatchlist({ getItem: () => "lixo" })).toEqual(["frxEURUSD", "cryBTCUSD"]);
   });
 });

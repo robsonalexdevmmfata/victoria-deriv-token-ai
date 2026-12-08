@@ -62,6 +62,24 @@ export function JournalPanel({ bot }: { bot: VictoriaBot }) {
                 <div className="text-xs text-muted-foreground">perdas</div>
               </div>
             </div>
+            <div className="flex items-center justify-between rounded-lg border p-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                P/L total ({s.closed} fechadas)
+              </span>
+              <span
+                className={cn(
+                  "text-base font-bold tabular-nums",
+                  s.totalPnl > 0 ? "text-success" : s.totalPnl < 0 ? "text-destructive" : "",
+                )}
+              >
+                {s.totalPnl >= 0 ? "+" : ""}
+                {s.totalPnl.toFixed(3)} USD
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Média por operação: {s.avgPnl >= 0 ? "+" : ""}
+              {s.avgPnl.toFixed(3)} USD — a média não é o total.
+            </p>
             <div>
               <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Melhores condições de mercado

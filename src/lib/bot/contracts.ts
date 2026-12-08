@@ -168,11 +168,13 @@ export interface ContractConfig {
  * antecipada automática. No Multiplicador o bot só abre para cima (MULTUP).
  * ACCU: TP Stop 0,21 USD (fecho rápido — as ordens chegavam a +0,30 e
  * depois rompiam a faixa e perdiam o stake inteiro; com 0,21 o bot vende
- * o lucro antes da reversão) e Margem Stop Loss 0,001.
+ * o lucro antes da reversão) e Margem Stop Loss 0,001. Crescimento padrão
+ * 1% (barreira mais larga, duração máx 250 ticks) — a taxa NÃO muda o
+ * valor apostado (stake), só a velocidade do lucro e a barreira.
  */
 export const DEFAULT_CONTRACT_CONFIG: ContractConfig = {
   tickDuration: 5,
-  growthRate: 0.03,
+  growthRate: 0.01,
   accuTakeProfit: 0.21,
   accuStopLoss: 0.001,
   multiplier: 400,

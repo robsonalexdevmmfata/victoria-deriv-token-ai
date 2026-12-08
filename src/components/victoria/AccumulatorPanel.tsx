@@ -15,12 +15,21 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { symbolName } from "@/lib/deriv/symbols";
 import {
   accumulatorBarriers,
+  accumulatorBarrierSpec,
   accumulatorProgress,
   accumulatorTicksElapsed,
+  resolveAccumulatorBarriers,
 } from "@/lib/bot/accumulator";
 import { chartYDomain } from "@/lib/bot/chart";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
+
+/** Símbolos do Acumulador com escolha rápida (o padrão continua o R_100). */
+const ACCU_SYMBOL_CHOICES = [
+  { code: "R_100", label: "R_100", measured: false },
+  { code: "1HZ100V", label: "Volatility 100 (1s)", measured: true },
+  { code: "1HZ10V", label: "Volatility 10 (1s)", measured: true },
+] as const;
 
 /**
  * Gráfico do Acumulador — painel próprio do modo Acumulador (ACCU).
@@ -59,7 +68,24 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
     (bot.contractMode === "accumulator" ? bot.trades.find((t) => t.status === "OPEN") : undefined);
   const entry = open?.entry ?? null;
   const growthRate = bot.contractCfg.growthRate;
-  const barriers = entry != null ? accumulatorBarriers(entry, growthRate) : null;
+  // Barreiras REAIS: ao vivo da Deriv primeiro (`high/low_barrier` do
+  // contrato aberto), depois a tabela medida do símbolo; sem nenhuma das
+  // duas, não se desenha faixa nenhuma — nunca uma barreira inventada.
+  const liveBarriers =
+    open?.barrierHigh != null && open?.barrierLow != null
+      ? { low: open.barrierLow, high: open.barrierHigh }
+      : null;
+  const barriers =
+    entry != null
+      ? resolveAccumulatorBarriers({
+          entrySpot: entry,
+          growthRate,
+          symbol: bot.symbol,
+          liveBarriers,
+          liveMaxTicks: open?.maxTicks ?? null,
+        })
+      : null;
+  const spec = accumulatorBarrierSpec(bot.symbol, growthRate);
   const ticksElapsed = open ? accumulatorTicksElapsed(bot.ticks, open.time) : 0;
   const progress =
     entry != null && last
@@ -67,26 +93,38 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
           entrySpot: entry,
           stake: open?.stake ?? 0,
           growthRate,
+          symbol: bot.symbol,
           takeProfit: bot.contractCfg.accuTakeProfit,
           currentQuote: last.quote,
           pnl: open?.pnl ?? null,
           ticksElapsed,
+          liveBarriers,
+          liveMaxTicks: open?.maxTicks ?? null,
         })
       : null;
   const pnl = open?.pnl ?? 0;
   const tpPct = progress ? Math.min(100, progress.progressToTp * 100) : 0;
   const openedFor = open ? Math.max(0, Math.floor((Date.now() - open.time) / 1000)) : 0;
+  // Linha da barreira real para o símbolo e taxa atuais (ex.: 1% no
+  // Volatility 100 (1s) → "Barreira ±0,04331% · Duração máx 250 ticks").
+  // A faixa em pontos é sempre barreira% × preço de entrada real.
+  const barrierLine = barriers
+    ? `Crescimento ${(growthRate * 100).toFixed(0)}% · Barreira ±${(barriers.barrierPct * 100).toFixed(5)}% (±${barriers.halfRange.toFixed(pip)} pts) · Duração máx ${barriers.maxTicks} ticks${barriers.source === "live" ? " · ao vivo (Deriv)" : ""}`
+    : spec
+      ? `Crescimento ${(growthRate * 100).toFixed(0)}% · Barreira ±${(spec.barrierPct * 100).toFixed(5)}% · Duração máx ${spec.maxTicks} ticks`
+      : `Crescimento ${(growthRate * 100).toFixed(0)}% · Sem barreira medida para ${bot.symbol} — a barreira real vem da Deriv ao abrir a ordem`;
 
   /*
-   * Faixa do gráfico: com ordem aberta, as barreiras reais da entrada;
-   * sem ordem, a faixa projetada à volta do preço atual (entrada ×
-   * (1 ± growthRate)) — a faixa desenha-se sempre, nunca só em texto.
+   * Faixa do gráfico: com ordem aberta, as barreiras REAIS da entrada
+   * (ao vivo da Deriv ou tabela medida do símbolo); sem ordem, a faixa
+   * projetada à volta do preço atual — só quando o símbolo tem barreira
+   * medida; sem medição (ex.: R_100) não se desenha faixa nenhuma.
    * Escala do eixo Y: inclui SEMPRE o preço atual, o min/max da série e
    * as barreiras no mesmo frame, com folga curta — o preço nunca fica
    * fora da escala nem a linha mergulha abaixo do rótulo mínimo, e não
    * sobra espaço vazio excessivo acima da linha.
    */
-  const band = barriers ?? (last ? accumulatorBarriers(last.quote, growthRate) : null);
+  const band = barriers ?? (last ? accumulatorBarriers(last.quote, growthRate, bot.symbol) : null);
   const bandProjected = barriers == null;
   const [yMin, yMax] = chartYDomain(
     [
@@ -150,9 +188,42 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
             <div className="mb-1 text-xs text-muted-foreground">
               {bandProjected ? "Faixa projetada" : "Faixa"} {band.low.toFixed(pip)} –{" "}
               {band.high.toFixed(pip)}
+              {band.source === "live" ? " · ao vivo (Deriv)" : ""}
             </div>
           )}
         </div>
+
+        {/* Símbolo do Acumulador: o padrão continua o R_100; os índices (1s)
+            têm barreira medida e podem ser escolhidos aqui. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-muted-foreground">Símbolo do Acumulador:</span>
+          {ACCU_SYMBOL_CHOICES.map((s) => (
+            <button
+              key={s.code}
+              type="button"
+              disabled={bot.running}
+              onClick={() => bot.setSymbol(s.code)}
+              className={cn(
+                "rounded-md border px-2 py-1 text-xs font-semibold",
+                bot.symbol === s.code
+                  ? "border-primary bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:border-primary/50",
+                bot.running && "opacity-50",
+              )}
+            >
+              {s.label}
+              {s.measured ? " ✓ barreira medida" : ""}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs font-medium text-foreground">{barrierLine}</p>
+        {barriers == null && (
+          <p className="text-xs text-muted-foreground">
+            Os índices (1s) têm a barreira medida nos prints do DTrader — o Volatility 10 (1s) é o
+            mais calmo (barreira ~10x mais estreita que a do Volatility 100 (1s), porque o índice
+            é bem menos volátil). O teste ao vivo em demo vai comparar os dois.
+          </p>
+        )}
 
         <div className="h-56 w-full">
           {data.length > 1 ? (
@@ -253,9 +324,9 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
                 : "Liga o bot para a Victoria IA analisar só este ativo e entrar quando a faixa estiver estreita."}
             </p>
             <p className="mt-2 text-xs text-muted-foreground">
-              Crescimento {(growthRate * 100).toFixed(0)}% por tick · TP Stop +
-              {bot.contractCfg.accuTakeProfit.toFixed(2)} USD · Margem Stop Loss -
-              {bot.contractCfg.accuStopLoss.toFixed(3)} USD · se a faixa romper, perde-se o stake.
+              {barrierLine} · TP Stop +{bot.contractCfg.accuTakeProfit.toFixed(2)} USD · Margem Stop Loss -
+              {bot.contractCfg.accuStopLoss.toFixed(3)} USD · se a faixa romper, perde-se o stake. A taxa
+              de crescimento não muda o valor apostado — só a velocidade do lucro e a barreira.
             </p>
           </div>
         ) : (
@@ -296,6 +367,16 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
               <dd className="text-right tabular-nums">{entry != null ? entry.toFixed(pip) : "a aguardar…"}</dd>
               <dt className="text-muted-foreground">Crescimento por tick</dt>
               <dd className="text-right tabular-nums">{(growthRate * 100).toFixed(0)}%</dd>
+              <dt className="text-muted-foreground">Barreira real</dt>
+              <dd className="text-right tabular-nums">
+                {progress?.barriers
+                  ? `±${(progress.barriers.barrierPct * 100).toFixed(5)}% (±${progress.barriers.halfRange.toFixed(pip)} pts${progress.barriers.source === "live" ? " · ao vivo" : ""})`
+                  : "sem medição p/ este símbolo"}
+              </dd>
+              <dt className="text-muted-foreground">Duração máx</dt>
+              <dd className="text-right tabular-nums">
+                {progress?.barriers ? `${progress.barriers.maxTicks} ticks` : "—"}
+              </dd>
               <dt className="text-muted-foreground">Crescimento acumulado</dt>
               <dd className={cn("text-right tabular-nums font-semibold", (progress?.growthPct ?? 0) >= 0 ? "text-success" : "text-destructive")}>
                 {progress ? `${progress.growthPct >= 0 ? "+" : ""}${progress.growthPct.toFixed(2)}%` : "—"}
@@ -328,7 +409,9 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
                 {progress
                   ? progress.breached
                     ? "FAIXA ROMPIDA"
-                    : `${progress.distanceToBarrierPct.toFixed(0)}% da faixa (${progress.nearestBarrier === "low" ? "↓" : "↑"})`
+                    : progress.distanceToBarrierPct == null
+                      ? "sem medição p/ este símbolo"
+                      : `${progress.distanceToBarrierPct.toFixed(0)}% da faixa (${progress.nearestBarrier === "low" ? "↓" : "↑"})`
                   : "—"}
               </dd>
             </dl>
@@ -355,11 +438,12 @@ export function AccumulatorPanel({ bot }: { bot: VictoriaBot }) {
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          O Acumulador cresce {(growthRate * 100).toFixed(0)}% por tick enquanto o preço fica dentro da faixa.
-          Se o preço tocar numa barreira, o contrato perde o stake — o bot só entra com a faixa estreita e a
-          volatilidade estável ou a acalmar, e vende ao atingir o TP Stop (+
-          {bot.contractCfg.accuTakeProfit.toFixed(2)} USD) ou a Margem Stop Loss (-
-          {bot.contractCfg.accuStopLoss.toFixed(3)} USD).
+          O Acumulador cresce {(growthRate * 100).toFixed(0)}% por tick enquanto o preço fica dentro da faixa
+          real do símbolo. Se o preço tocar numa barreira, o contrato perde o stake — o bot só entra com a
+          faixa estreita, a volatilidade estável ou a acalmar e os ticks calmos, e vende ao atingir o TP
+          Stop (+{bot.contractCfg.accuTakeProfit.toFixed(2)} USD), a Margem Stop Loss (-
+          {bot.contractCfg.accuStopLoss.toFixed(3)} USD) ou ao encostar na barreira com lucro parcial
+          (≥ metade do TP Stop). Nenhuma estratégia garante lucro.
         </p>
       </CardContent>
     </Card>

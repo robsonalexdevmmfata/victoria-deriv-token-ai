@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { AccumulatorPanel } from "@/components/victoria/AccumulatorPanel";
+import { AnalysisTerminalPanel } from "@/components/victoria/AnalysisTerminalPanel";
 import { ChatBubble } from "@/components/victoria/ChatBubble";
 import { ConnectionHeader } from "@/components/victoria/ConnectionHeader";
 import { ContractPanel } from "@/components/victoria/ContractPanel";
@@ -8,12 +9,14 @@ import { ControlPanel } from "@/components/victoria/ControlPanel";
 import { DecisionLog } from "@/components/victoria/DecisionLog";
 import { DigitPanel } from "@/components/victoria/DigitPanel";
 import { JournalPanel } from "@/components/victoria/JournalPanel";
+import { MarketWatchCard } from "@/components/victoria/MarketWatchCard";
 import { RealMarketsPanel } from "@/components/victoria/RealMarketsPanel";
 import { MarketPanel } from "@/components/victoria/MarketPanel";
 import { OpenPositionPanel } from "@/components/victoria/OpenPositionPanel";
 import { KpiGrid, TradesTable } from "@/components/victoria/PerformancePanel";
 import { RiskPanel } from "@/components/victoria/RiskPanel";
 import { StrategyPanel } from "@/components/victoria/StrategyPanel";
+import { useRealMarkets } from "@/hooks/use-real-markets";
 import { useVictoriaBot } from "@/hooks/use-victoria-bot";
 
 export const Route = createFileRoute("/")({
@@ -38,6 +41,9 @@ export const Route = createFileRoute("/")({
 
 function Index() {
   const bot = useVictoriaBot();
+  // Mercados reais partilhados pelos três painéis da seção (gráficos, card
+  // de acompanhamento e central de análise) — uma só ligação à Deriv.
+  const markets = useRealMarkets();
   return (
     <main className="mx-auto max-w-[1440px] space-y-4 px-3 pb-28 pt-3 md:px-6 md:pb-10 md:pt-6">
       {/*
@@ -106,6 +112,8 @@ function Index() {
               running={bot.running}
               strategy={bot.strategy}
               multipliers={bot.multipliers}
+              symbol={bot.symbol}
+              stake={bot.risk.stake}
             />
           </div>
           <div className="order-5">
@@ -121,7 +129,9 @@ function Index() {
         Forex e cripto da Deriv, só gráficos, indicadores e análise da IA.
         Sem operação: a operação nestes mercados ainda não foi testada em demo.
       */}
-      <RealMarketsPanel bot={bot} />
+      <RealMarketsPanel bot={bot} markets={markets} />
+      <MarketWatchCard bot={bot} markets={markets} />
+      <AnalysisTerminalPanel bot={bot} markets={markets} />
       <p className="pb-4 text-center text-xs text-muted-foreground">
         Negociar envolve risco. Teste sempre primeiro na conta Demo. Nenhuma estratégia garante lucro — os
         resultados passados não preveem resultados futuros.

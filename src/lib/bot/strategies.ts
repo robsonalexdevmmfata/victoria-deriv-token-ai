@@ -1,5 +1,6 @@
 import type { ContractType } from "@/lib/deriv/types";
 import type { ContractMode } from "./contracts";
+import { accuEntryCalmCheck, DEFAULT_ACCU_GROWTH_RATE } from "./accumulator";
 import { lastDigit } from "./digits";
 
 export type StrategyId = "bollinger" | "even_odd" | "momentum" | "accumulator" | "ai";
@@ -151,8 +152,20 @@ function avgAbsMove(prices: number[]): number {
  * Confiança calibrada (com volatilidade a acalmar): ~0,09% → ~86%,
  * ~0,20% → ~73%, ~0,30% → ~64%. No modo Agressivo (mín. 70%) entra até ~0,20%;
  * no Sniper (95%) continua exigente — só faixa muito estreita.
+ *
+ * Filtro de ticks calmos (símbolos com barreira medida: 1HZ100V, 1HZ10V):
+ * a barreira do ACCU é um limite POR TICK, por isso a entrada exige também
+ * que o movimento médio por tick seja pequeno comparado com a barreira
+ * (`accuEntryCalmCheck`) — a 1% o limite é mais exigente (0,25 da barreira),
+ * porque a ordem precisa de ~20 ticks até ao TP Stop e a exposição é maior.
+ * Sem símbolo conhecido (ex.: R_100, sem medição), este filtro não se aplica
+ * e a entrada segue só as regras da faixa — a barreira real desse símbolo só
+ * é conhecida ao vivo, na resposta da Deriv.
  */
-export function accumulator(points: PricePoint[]): Signal {
+export function accumulator(
+  points: PricePoint[],
+  opts?: { symbol?: string; growthRate?: number; stake?: number; takeProfit?: number },
+): Signal {
   if (points.length < 20) return none("A recolher ticks…", 0);
   const prices = points.map((p) => p.quote);
   const recent = prices.slice(-20);
@@ -177,6 +190,26 @@ export function accumulator(points: PricePoint[]): Signal {
         relRange >= 0.0035
           ? `Faixa larga (${(relRange * 100).toFixed(2)}% em 20 ticks) — sem entrada de Acumulador`
           : `Volatilidade a subir (movimento recente ${(calming * 100).toFixed(0)}% do anterior) — sem entrada de Acumulador`,
+      duration: 0,
+    };
+  }
+  // Ticks calmos: só com barreira medida para o símbolo. A 1% o limite é
+  // mais exigente, porque a ordem fica ~20 ticks exposta até ao TP Stop.
+  if (opts?.symbol) {
+    const calm = accuEntryCalmCheck({
+      prices,
+      symbol: opts.symbol,
+      growthRate: opts.growthRate ?? DEFAULT_ACCU_GROWTH_RATE,
+      stake: opts.stake ?? 1,
+      takeProfit: opts.takeProfit ?? 0.21,
+    });
+    if (calm.known && !calm.calm) {
+      return { contractType: null, confidence, reason: calm.reason, duration: 0 };
+    }
+    return {
+      contractType: "ACCU",
+      confidence,
+      reason: `Faixa estreita (${(relRange * 100).toFixed(3)}% em 20 ticks) e volatilidade ${calming < 1 ? "a acalmar" : "estável"} · ${calm.reason}`,
       duration: 0,
     };
   }
@@ -226,6 +259,7 @@ export function analyze(
   points: PricePoint[],
   window: number,
   tickDuration = 5,
+  accuOpts?: { symbol?: string; growthRate?: number; stake?: number; takeProfit?: number },
 ): Signal {
   const prices = points.map((p) => p.quote);
   switch (strategy) {
@@ -265,7 +299,7 @@ export function analyze(
       return { ...sig, reason: `${sig.reason} · confirmado na janela longa` };
     }
     case "accumulator":
-      return accumulator(points.slice(-30));
+      return accumulator(points.slice(-30), accuOpts);
     case "ai":
       return {
         contractType: null,

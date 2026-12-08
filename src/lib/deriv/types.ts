@@ -145,6 +145,11 @@ export interface OpenContract {
   is_sold?: 0 | 1;
   is_expired?: 0 | 1;
   status?: "open" | "sold" | "won" | "lost" | "cancelled" | null;
+  /** Preço de venda final do contrato vendido (Deriv). */
+  sell_price?: string | number;
+  /** Barreiras reais do Acumulador (presentes no ACCU): preços absolutos. */
+  high_barrier?: string | number;
+  low_barrier?: string | number;
 }
 
 export interface ProposalOpenContractResponse extends BaseResponse<"proposal_open_contract"> {

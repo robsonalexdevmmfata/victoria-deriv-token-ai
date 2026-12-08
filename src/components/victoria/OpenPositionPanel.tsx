@@ -159,7 +159,13 @@ export function OpenPositionPanel({ bot }: { bot: VictoriaBot }) {
           })
         )}
         <p className="text-xs text-muted-foreground">
-          {open.some((t) => t.mode === "accumulator")
+          {/*
+            O texto depende do MODO selecionado, não de haver uma ordem
+            aberta: sem ordem aberta, `open` está vazio e a condição antiga
+            (`open.some(...)`) caía sempre no texto do Multiplicador
+            (+0,002 / -0,50) mesmo com o Acumulador selecionado.
+          */}
+          {bot.contractMode === "accumulator" || open.some((t) => t.mode === "accumulator")
             ? `Acumulador: cresce por tick dentro da faixa; se a faixa romper, perde-se o stake. Vende ao atingir o TP Stop (+US$ ${bot.contractCfg.accuTakeProfit.toFixed(2)}) ou a Margem Stop Loss (-US$ ${bot.contractCfg.accuStopLoss.toFixed(3)}). Se o preço encostar na barreira com lucro parcial (≥ metade do TP Stop), vende antes do rompimento.`
             : `No negativo o bot aguarda a recuperação; fecha ao atingir +${bot.contractCfg.multTakeProfit.toFixed(3)} USD ou o Stop Loss de −${bot.contractCfg.multStopLoss.toFixed(2)} USD.`}
         </p>

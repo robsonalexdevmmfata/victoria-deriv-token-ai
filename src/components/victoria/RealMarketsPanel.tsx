@@ -33,7 +33,7 @@ import { chartYDomain } from "@/lib/bot/chart";
 import { computeIndicators, rsiLabel } from "@/lib/bot/indicators";
 import { REAL_MARKETS, realMarketName } from "@/lib/bot/real-markets";
 import { scoreMarket } from "@/lib/bot/scoring";
-import { useRealMarkets } from "@/hooks/use-real-markets";
+import { type RealMarkets } from "@/hooks/use-real-markets";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 
@@ -54,8 +54,7 @@ function Toggle({
   );
 }
 
-export function RealMarketsPanel({ bot }: { bot: VictoriaBot }) {
-  const markets = useRealMarkets();
+export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: RealMarkets }) {
   const [showRsi, setShowRsi] = useState(true);
   const [showMacd, setShowMacd] = useState(true);
   const [showMa, setShowMa] = useState(true);
@@ -399,7 +398,14 @@ export function RealMarketsPanel({ bot }: { bot: VictoriaBot }) {
                 ))}
               </ul>
               <p className="mt-2 text-xs text-muted-foreground">
-                RSI 14: {analysis.indicators.rsi14.toFixed(0)} · EMA 9/21:{" "}
+                {/*
+                  RSI de fonte ÚNICA: o valor do painel (`computeIndicators`)
+                  e o da IA (`scoreMarket`) são a mesma função sobre os
+                  mesmos ticks — mas eram calculados em separado e os dois
+                  números podiam divergir no ecrã. Aqui mostra-se sempre o
+                  RSI do painel, para os dois nunca discordarem.
+                */}
+                RSI 14: {indicators.rsi14 != null ? indicators.rsi14.toFixed(0) : "—"} · EMA 9/21:{" "}
                 {analysis.indicators.ema9.toFixed(2)} / {analysis.indicators.ema21.toFixed(2)} · Bollinger
                 z={analysis.indicators.bollingerZ.toFixed(2)}
               </p>

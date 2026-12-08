@@ -4,6 +4,12 @@ import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
+  ACCU_BARRIER_PCT_BY_SYMBOL,
+  ACCU_MAX_TICKS_BY_GROWTH,
+  accumulatorBarrierSpec,
+  DEFAULT_ACCU_GROWTH_RATE,
+} from "@/lib/bot/accumulator";
+import {
   CANCELLATION_OPTIONS,
   CONTRACT_MODES,
   contractModeLabel,
@@ -25,8 +31,12 @@ export function ContractPanel(props: {
   strategy: StrategyId;
   /** Multiplicadores válidos do símbolo atual (lista da Deriv; fallback estático). */
   multipliers?: readonly number[];
+  /** Símbolo atual do Acumulador (para a tabela de barreiras por taxa). */
+  symbol?: string;
+  /** Valor apostado por ordem (só para exibir — a taxa não o muda). */
+  stake?: number;
 }) {
-  const { mode, onModeChange, cfg, onChange, running, strategy, multipliers = MULTIPLIERS } = props;
+  const { mode, onModeChange, cfg, onChange, running, strategy, multipliers = MULTIPLIERS, symbol, stake } = props;
   const disabled = running;
 
   const set = (patch: Partial<ContractConfig>) => onChange({ ...cfg, ...patch });
@@ -264,7 +274,7 @@ export function ContractPanel(props: {
                 max={GROWTH_RATES.length - 1}
                 step={1}
                 value={[Math.max(0, GROWTH_RATES.indexOf(cfg.growthRate as (typeof GROWTH_RATES)[number]))]}
-                onValueChange={(v) => set({ growthRate: GROWTH_RATES[(v[0] ?? 2) as 0 | 1 | 2 | 3 | 4] ?? 0.03 })}
+                onValueChange={(v) => set({ growthRate: GROWTH_RATES[(v[0] ?? 0) as 0 | 1 | 2 | 3 | 4] ?? DEFAULT_ACCU_GROWTH_RATE })}
                 disabled={disabled}
               />
               <div className="flex justify-between text-xs text-muted-foreground">
@@ -274,7 +284,74 @@ export function ContractPanel(props: {
               </div>
               <p className="text-xs text-muted-foreground">
                 Quanto maior a taxa, mais estreita é a faixa — e mais fácil é romper e perder o stake.
+                A taxa NÃO muda o valor apostado{stake != null ? ` (stake US$ ${stake.toFixed(2)})` : ""} —
+                só a velocidade do lucro e a barreira. Padrão 1% (barreira mais larga, duração máx 250 ticks).
               </p>
+              {/* Tabela de barreiras reais por taxa (prints do DTrader, 08/12/2026). */}
+              <div className="rounded-lg border p-2">
+                <div className="mb-1 text-xs font-semibold">
+                  Barreira real por taxa
+                  {symbol ? ` — ${symbol}` : ""}
+                </div>
+                {symbol != null && accumulatorBarrierSpec(symbol, cfg.growthRate) != null ? (
+                  <table className="w-full text-xs tabular-nums">
+                    <thead>
+                      <tr className="text-left text-muted-foreground">
+                        <th className="py-0.5 pr-2 font-medium">Taxa</th>
+                        <th className="py-0.5 pr-2 font-medium">Barreira</th>
+                        <th className="py-0.5 text-right font-medium">Duração máx</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {GROWTH_RATES.map((g) => {
+                        const spec = accumulatorBarrierSpec(symbol, g)!;
+                        const selected = Math.abs(cfg.growthRate - g) < 0.001;
+                        return (
+                          <tr key={g} className={cn(selected && "font-semibold text-foreground")}>
+                            <td className="py-0.5 pr-2">
+                              {(g * 100).toFixed(0)}%{selected ? " ←" : ""}
+                              {Math.abs(g - DEFAULT_ACCU_GROWTH_RATE) < 0.001 ? " (padrão)" : ""}
+                            </td>
+                            <td className="py-0.5 pr-2">±{(spec.barrierPct * 100).toFixed(5)}%</td>
+                            <td className="py-0.5 text-right">{spec.maxTicks} ticks</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                ) : (
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      {symbol
+                        ? `Sem barreira medida para ${symbol} — a barreira real vem da Deriv ao abrir a ordem. Medidas conhecidas:`
+                        : "Barreiras medidas (prints do DTrader):"}
+                    </p>
+                    <table className="mt-1 w-full text-xs tabular-nums">
+                      <thead>
+                        <tr className="text-left text-muted-foreground">
+                          <th className="py-0.5 pr-2 font-medium">Taxa</th>
+                          <th className="py-0.5 pr-2 font-medium">V100 (1s)</th>
+                          <th className="py-0.5 pr-2 font-medium">V10 (1s)</th>
+                          <th className="py-0.5 text-right font-medium">Duração máx</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {GROWTH_RATES.map((g) => (
+                          <tr key={g} className={cn(Math.abs(cfg.growthRate - g) < 0.001 && "font-semibold text-foreground")}>
+                            <td className="py-0.5 pr-2">
+                              {(g * 100).toFixed(0)}%{Math.abs(cfg.growthRate - g) < 0.001 ? " ←" : ""}
+                              {Math.abs(g - DEFAULT_ACCU_GROWTH_RATE) < 0.001 ? " (padrão)" : ""}
+                            </td>
+                            <td className="py-0.5 pr-2">±{(ACCU_BARRIER_PCT_BY_SYMBOL["1HZ100V"]![Math.round(g * 100) - 1]! * 100).toFixed(5)}%</td>
+                            <td className="py-0.5 pr-2">±{(ACCU_BARRIER_PCT_BY_SYMBOL["1HZ10V"]![Math.round(g * 100) - 1]! * 100).toFixed(5)}%</td>
+                            <td className="py-0.5 text-right">{ACCU_MAX_TICKS_BY_GROWTH[Math.round(g * 100) - 1]} ticks</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
