@@ -209,7 +209,7 @@ describe("contract proposals", () => {
     // Margem Stop Loss padrão 0,001 < 0,01: não vai no limit_order nativo —
     // o fecho pela margem é feito pela venda antecipada do bot a cada tick.
     expect(DEFAULT_CONTRACT_CONFIG.accuStopLoss).toBe(0.001);
-    expect(p.limit_order).not.toHaveProperty("stop_loss");
+    expect(p["limit_order"]).not.toHaveProperty("stop_loss");
   });
   it("accumulator never sends stop_loss (holds until positive)", () => {
     const p = buildProposalParams({
@@ -218,15 +218,15 @@ describe("contract proposals", () => {
       direction: "ACCU",
       contract: { ...DEFAULT_CONTRACT_CONFIG, accuStopLoss: 0.05 },
     });
-    expect(p.limit_order).toEqual({ take_profit: 0.21 });
+    expect(p["limit_order"]).toEqual({ take_profit: 0.21 });
     const small = buildProposalParams({
       ...base,
       mode: "accumulator",
       direction: "ACCU",
       contract: { ...DEFAULT_CONTRACT_CONFIG, accuStopLoss: 0.001 },
     });
-    expect(small.limit_order).toMatchObject({ take_profit: 0.21 });
-    expect(small.limit_order).not.toHaveProperty("stop_loss");
+    expect(small["limit_order"]).toMatchObject({ take_profit: 0.21 });
+    expect(small["limit_order"]).not.toHaveProperty("stop_loss");
   });
   it("multiplier always opens MULTUP (up only), with limits", () => {
     const up = buildProposalParams({ ...base, mode: "multiplier", direction: "CALL" });
@@ -239,11 +239,11 @@ describe("contract proposals", () => {
       duration_unit: "s",
       limit_order: { stop_loss: 0.5 },
     });
-    expect(up.limit_order).not.toHaveProperty("take_profit");
+    expect(up["limit_order"]).not.toHaveProperty("take_profit");
     expect(up).not.toHaveProperty("duration");
     // Mesmo pedindo PUT, o Multiplicador só abre para cima (MULTUP).
     const down = buildProposalParams({ ...base, mode: "multiplier", direction: "PUT" });
-    expect(down.contract_type).toBe("MULTUP");
+    expect(down["contract_type"]).toBe("MULTUP");
     expect(mapSignalToContract("PUT", "multiplier")).toBe("MULTUP");
     expect(mapSignalToContract("CALL", "multiplier")).toBe("MULTUP");
     // Nos outros modos a direção continua a ser respeitada.
@@ -257,14 +257,14 @@ describe("contract proposals", () => {
       direction: "CALL",
       contract: { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.05 },
     });
-    expect(p.limit_order).toMatchObject({ take_profit: 0.05, stop_loss: 0.5 });
+    expect(p["limit_order"]).toMatchObject({ take_profit: 0.05, stop_loss: 0.5 });
     const small = buildProposalParams({
       ...base,
       mode: "multiplier",
       direction: "CALL",
       contract: { ...DEFAULT_CONTRACT_CONFIG, multTakeProfit: 0.002 },
     });
-    expect(small.limit_order).not.toHaveProperty("take_profit");
+    expect(small["limit_order"]).not.toHaveProperty("take_profit");
   });
   it("multiplier includes the cancellation window when set", () => {
     const p = buildProposalParams({
@@ -273,7 +273,7 @@ describe("contract proposals", () => {
       direction: "CALL",
       contract: { ...DEFAULT_CONTRACT_CONFIG, cancellation: "5m" },
     });
-    expect(p.cancellation).toBe("5m");
+    expect(p["cancellation"]).toBe("5m");
   });
   it("multiplier list is per symbol (R_100 goes only to x400)", () => {
     // `multiplier_range` do MULTUP devolvido pelo contracts_for da Deriv.
@@ -304,14 +304,14 @@ describe("contract proposals", () => {
       direction: "CALL",
       contract: { ...DEFAULT_CONTRACT_CONFIG, multiplier: 500 },
     });
-    expect(p.multiplier).toBe(400);
+    expect(p["multiplier"]).toBe(400);
     const big = buildProposalParams({
       ...base,
       mode: "multiplier",
       direction: "CALL",
       contract: { ...DEFAULT_CONTRACT_CONFIG, multiplier: 1000 },
     });
-    expect(big.multiplier).toBe(400);
+    expect(big["multiplier"]).toBe(400);
     const r75 = buildProposalParams({
       ...base,
       mode: "multiplier",
@@ -319,7 +319,7 @@ describe("contract proposals", () => {
       symbol: "R_75",
       contract: { ...DEFAULT_CONTRACT_CONFIG, multiplier: 1000 },
     });
-    expect(r75.multiplier).toBe(500);
+    expect(r75["multiplier"]).toBe(500);
   });
 });
 
@@ -597,7 +597,7 @@ describe("multiplier cycle: $1 → TP +0,002 → venda antecipada → reentrada 
         symbol: "R_100",
         contract: cfg,
       });
-      expect(params.contract_type).toBe("MULTUP");
+      expect(params["contract_type"]).toBe("MULTUP");
       // Lucro atinge o TP → venda antecipada (o bot vende sem esperar o vencimento).
       expect(shouldEarlySell(0.002, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
       dailyPnl = Math.round((dailyPnl + 0.002) * 10000) / 10000;
@@ -676,7 +676,7 @@ describe("multiplier immediate entry: no AI gate, no score gate (MULTUP only)", 
         symbol: "R_100",
         contract: cfg,
       });
-      expect(params.contract_type).toBe("MULTUP");
+      expect(params["contract_type"]).toBe("MULTUP");
       expect(shouldEarlySell(0.002, cfg.multTakeProfit, cfg.multStopLoss, cfg.earlySell)).toBe(true);
       dailyPnl = Math.round((dailyPnl + 0.002) * 10000) / 10000;
       trades++;
@@ -694,7 +694,7 @@ describe("multiplier immediate entry: no AI gate, no score gate (MULTUP only)", 
       symbol: "R_100",
       contract: DEFAULT_CONTRACT_CONFIG,
     });
-    expect(params.contract_type).toBe("MULTUP");
+    expect(params["contract_type"]).toBe("MULTUP");
   });
 
   it("daily loss limit stops the immediate cycle", () => {

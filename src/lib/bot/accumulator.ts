@@ -170,7 +170,7 @@ export function accumulatorBarriersFromLive(args: {
   symbol: string;
   lowBarrier: number;
   highBarrier: number;
-  maxTicks?: number | null;
+  maxTicks?: number | null | undefined;
   growthRate: number;
 }): AccumulatorBarriers {
   const halfRange = Math.max(0, (args.highBarrier - args.lowBarrier) / 2);
@@ -211,8 +211,8 @@ export function resolveAccumulatorBarriers(args: {
   entrySpot: number;
   growthRate: number;
   symbol: string;
-  liveBarriers?: { low: number; high: number } | null;
-  liveMaxTicks?: number | null;
+  liveBarriers?: { low: number; high: number } | null | undefined;
+  liveMaxTicks?: number | null | undefined;
 }): AccumulatorBarriers | null {
   if (args.liveBarriers != null) {
     return accumulatorBarriersFromLive({
@@ -370,8 +370,8 @@ export function shouldExitAccuEarly(args: {
   takeProfit: number;
   currentQuote: number;
   pnl: number;
-  liveBarriers?: { low: number; high: number } | null;
-  liveMaxTicks?: number | null;
+  liveBarriers?: { low: number; high: number } | null | undefined;
+  liveMaxTicks?: number | null | undefined;
 }): boolean {
   if (args.takeProfit <= 0 || args.pnl < args.takeProfit * ACCU_EARLY_EXIT_MIN_TP_FRACTION) return false;
   const progress = accumulatorProgress({
@@ -428,8 +428,8 @@ export function accumulatorProgress(args: {
   currentQuote: number;
   pnl: number | null;
   ticksElapsed: number;
-  liveBarriers?: { low: number; high: number } | null;
-  liveMaxTicks?: number | null;
+  liveBarriers?: { low: number; high: number } | null | undefined;
+  liveMaxTicks?: number | null | undefined;
 }): AccumulatorProgress {
   const barriers = resolveAccumulatorBarriers({
     entrySpot: args.entrySpot,
