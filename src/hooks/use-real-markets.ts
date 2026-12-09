@@ -32,6 +32,16 @@ import {
 } from "@/lib/bot/real-markets";
 import { marketTemperature } from "@/lib/bot/market-temperature";
 import { scoreMarket } from "@/lib/bot/scoring";
+import { candleSignal, closedCandles, type Candle, type CandleSignal } from "@/lib/bot/candle-signal";
+
+export type ForexTrader = (args: {
+  symbol: string;
+  direction: "CALL" | "PUT";
+  durationMin: 1 | 2 | 5;
+  reason: string;
+}) => Promise<{ ok: boolean; message: string }>;
+
+export type ReadPhase = "idle" | "reading" | "ready";
 
 export interface RealMarketTick {
   quote: number;
@@ -57,6 +67,10 @@ export interface MarketObservation {
   temperature: string;
   sentiment: string;
   rsi14: number;
+  /** Leitura do gráfico M1 (confluência de indicadores). */
+  m1: CandleSignal | null;
+  /** Resultado da tentativa de ordem (quando o auto-operar está ligado). */
+  order?: string;
 }
 
 interface ActiveSymbolsItem {
@@ -66,10 +80,13 @@ interface ActiveSymbolsItem {
 }
 
 const WATCH_TICKS_MAX = 120;
-const OBSERVE_INTERVAL_MS = 15_000;
 const MAX_OBSERVATIONS = 50;
+const CANDLES_COUNT = 300;
+const CANDLE_CHECK_MS = 3_000;
+/** Só entra nos primeiros segundos de uma vela nova. */
+const ENTRY_WINDOW_SEC = 15;
 
-export function useRealMarkets() {
+export function useRealMarkets(trader?: ForexTrader) {
   const [symbol, setSymbolState] = useState(REAL_MARKETS[0]!.code);
   /** Mercados não OTC a acompanhar (persistida no navegador). */
   const [watchlist, setWatchlistState] = useState<string[]>(() => loadRealWatchlist());
@@ -91,6 +108,43 @@ export function useRealMarkets() {
   const watchTicksRef = useRef<Record<string, RealMarketTick[]>>({});
   const subIdsRef = useRef<Record<string, string>>({});
   const observationIdRef = useRef(0);
+  const traderRef = useRef(trader);
+  traderRef.current = trader;
+  /** Velas de 1 minuto por símbolo (até 300 — o gráfico "para trás"). */
+  const [candles, setCandles] = useState<Record<string, Candle[]>>({});
+  const candlesRef = useRef<Record<string, Candle[]>>({});
+  const candleSubIdsRef = useRef<Record<string, string>>({});
+  const [readPhase, setReadPhase] = useState<ReadPhase>("idle");
+  const [autoTrade, setAutoTradeState] = useState(false);
+  const autoTradeRef = useRef(false);
+  const [durationMin, setDurationMinState] = useState<1 | 2 | 5>(1);
+  const durationRef = useRef<1 | 2 | 5>(1);
+  const lastEpochRef = useRef<Record<string, number>>({});
+  const [signals, setSignals] = useState<Record<string, CandleSignal>>({});
+
+  const setAutoTrade = useCallback((v: boolean) => {
+    autoTradeRef.current = v;
+    setAutoTradeState(v);
+  }, []);
+  const setDurationMin = useCallback((v: 1 | 2 | 5) => {
+    durationRef.current = v;
+    setDurationMinState(v);
+  }, []);
+  const storeCandles = useCallback((sym: string, next: Candle[]) => {
+    candlesRef.current = { ...candlesRef.current, [sym]: next.slice(-CANDLES_COUNT) };
+    setCandles(candlesRef.current);
+  }, []);
+  const parseCandles = (msg: unknown, sym: string): Candle[] | null => {
+    const m = msg as { candles?: Candle[]; echo_req?: { ticks_history?: string } };
+    if (!Array.isArray(m.candles) || m.echo_req?.ticks_history !== sym) return null;
+    return m.candles.map((c) => ({
+      epoch: Number(c.epoch),
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+    }));
+  };
 
   // Ticks do símbolo selecionado (gráfico principal).
   const ticks = useMemo(() => watchTicks[symbol] ?? [], [watchTicks, symbol]);
@@ -133,8 +187,18 @@ export function useRealMarkets() {
           if (id) subIdsRef.current = { ...subIdsRef.current, [sym]: id };
         })
         .catch(() => {});
+      // Velas de 1 minuto (histórico + atualização ao vivo `ohlc`).
+      void sock
+        .send({ ticks_history: sym, style: "candles", granularity: 60, count: CANDLES_COUNT, end: "latest", subscribe: 1 })
+        .then((msg) => {
+          const list = parseCandles(msg, sym);
+          if (list) storeCandles(sym, list);
+          const id = (msg as unknown as { subscription?: { id?: string } }).subscription?.id;
+          if (id) candleSubIdsRef.current = { ...candleSubIdsRef.current, [sym]: id };
+        })
+        .catch(() => {});
     },
-    [updateSymbolTicks],
+    [updateSymbolTicks, storeCandles],
   );
 
   const ensureSubscribed = useCallback(
@@ -171,6 +235,11 @@ export function useRealMarkets() {
     const sock = socketRef.current;
     const id = subIdsRef.current[code];
     if (sock?.isOpen && id) sock.fire({ forget: id });
+    const cid = candleSubIdsRef.current[code];
+    if (sock?.isOpen && cid) sock.fire({ forget: cid });
+    const nextCids = { ...candleSubIdsRef.current };
+    delete nextCids[code];
+    candleSubIdsRef.current = nextCids;
     const nextIds = { ...subIdsRef.current };
     delete nextIds[code];
     subIdsRef.current = nextIds;
@@ -183,6 +252,24 @@ export function useRealMarkets() {
 
   const onMessage = useCallback(
     (msg: DerivResponse) => {
+      if ((msg.msg_type as string) === "ohlc") {
+        const o = (msg as unknown as {
+          ohlc?: { symbol: string; open_time: number; open: string; high: string; low: string; close: string; granularity: number };
+        }).ohlc;
+        if (!o || o.granularity !== 60 || !watchlistRef.current.includes(o.symbol)) return;
+        const list = candlesRef.current[o.symbol] ?? [];
+        const c: Candle = {
+          epoch: Number(o.open_time),
+          open: Number(o.open),
+          high: Number(o.high),
+          low: Number(o.low),
+          close: Number(o.close),
+        };
+        const last = list[list.length - 1];
+        if (last && last.epoch === c.epoch) storeCandles(o.symbol, [...list.slice(0, -1), c]);
+        else if (!last || c.epoch > last.epoch) storeCandles(o.symbol, [...list, c]);
+        return;
+      }
       if (msg.msg_type === "tick") {
         const t = (msg as unknown as { tick?: { symbol: string; quote: number; epoch: number; pip_size: number } })
           .tick;
@@ -196,7 +283,7 @@ export function useRealMarkets() {
         );
       }
     },
-    [updateSymbolTicks],
+    [updateSymbolTicks, storeCandles],
   );
 
   useEffect(() => {
@@ -231,6 +318,7 @@ export function useRealMarkets() {
           .catch(() => setVerification("failed"));
         // (Re)subscreve a watchlist — as subscrições morrem no reconnect.
         subIdsRef.current = {};
+        candleSubIdsRef.current = {};
         for (const sym of watchlistRef.current) subscribeSymbol(sock, sym);
       },
     });
@@ -259,45 +347,88 @@ export function useRealMarkets() {
     [ensureSubscribed, setWatchlist],
   );
 
-  // ---------- observador (só análise — nunca opera) ----------
-  const evaluateWatchlist = useCallback(() => {
-    const now = Date.now();
+  // ---------- observador: lê o gráfico M1 e (opcional) opera Forex na Demo ----------
+  const evaluateWatchlist = useCallback((force = false) => {
+    const nowSec = Math.floor(Date.now() / 1000);
     const rows: MarketObservation[] = [];
+    const nextSignals: Record<string, CandleSignal> = {};
     for (const sym of watchlistRef.current) {
+      const closed = closedCandles(candlesRef.current[sym] ?? [], nowSec);
+      const sig = candleSignal(closed);
+      nextSignals[sym] = sig;
+      const epoch = sig.candleEpoch ?? 0;
+      // Só decide uma vez por vela fechada (entra sempre numa vela nova).
+      if (!force && lastEpochRef.current[sym] === epoch) continue;
+      lastEpochRef.current = { ...lastEpochRef.current, [sym]: epoch };
       const ticksFor = watchTicksRef.current[sym] ?? [];
-      if (ticksFor.length < 30) continue;
-      const points = ticksFor.map((t) => ({ quote: t.quote, pipSize: t.pipSize }));
-      const score = scoreMarket(points);
-      const temp = marketTemperature(ticksFor.map((t) => t.quote));
-      rows.push({
+      const score = ticksFor.length >= 30 ? scoreMarket(ticksFor.map((t) => ({ quote: t.quote, pipSize: t.pipSize }))) : null;
+      const temp = ticksFor.length >= 30 ? marketTemperature(ticksFor.map((t) => t.quote)) : null;
+      const row: MarketObservation = {
         id: ++observationIdRef.current,
-        at: now,
+        at: Date.now(),
         symbol: sym,
-        score: score.score,
-        direction: score.direction,
-        classification: score.classification,
+        score: score?.score ?? sig.confidence,
+        direction: sig.direction === "CALL" ? "up" : sig.direction === "PUT" ? "down" : null,
+        classification: sig.direction ? `Entrada ${sig.direction === "CALL" ? "Sobe" : "Desce"} ${sig.confidence}%` : (sig.wait ?? "Aguardar"),
         temperature: temp?.temperature ?? "—",
         sentiment: temp?.sentiment ?? "—",
-        rsi14: temp?.rsi14 ?? score.indicators.rsi14,
-      });
+        rsi14: sig.indicators?.rsi14 ?? temp?.rsi14 ?? 0,
+        m1: sig,
+      };
+      const freshCandle = epoch > 0 && nowSec - (epoch + 60) <= ENTRY_WINDOW_SEC;
+      const trade = traderRef.current;
+      if (!force && autoTradeRef.current && sig.direction && freshCandle && trade && realMarketKindOf(sym) === "forex") {
+        const dur = durationRef.current;
+        row.order = "A enviar ordem…";
+        void trade({
+          symbol: sym,
+          direction: sig.direction,
+          durationMin: dur,
+          reason: `M1 confluência ${sig.confidence}%: ${sig.reasons.slice(0, 3).join(", ")}`,
+        }).then((res) => {
+          setObservations((prev) => prev.map((o) => (o.id === row.id ? { ...o, order: res.message } : o)));
+        });
+      }
+      rows.push(row);
     }
-    if (rows.length) {
-      setObservations((prev) => [...rows, ...prev].slice(0, MAX_OBSERVATIONS));
-    }
+    setSignals(nextSignals);
+    if (rows.length) setObservations((prev) => [...rows, ...prev].slice(0, MAX_OBSERVATIONS));
   }, []);
 
-  const startObserving = useCallback(() => {
+  /** Antes de operar: volta a ler o gráfico inteiro (300 velas M1) de cada mercado. */
+  const readHistory = useCallback(async () => {
+    const sock = socketRef.current;
+    if (!sock?.isOpen) return;
+    setReadPhase("reading");
+    await Promise.all(
+      watchlistRef.current.map((sym) =>
+        sock
+          .send({ ticks_history: sym, style: "candles", granularity: 60, count: CANDLES_COUNT, end: "latest" })
+          .then((msg) => {
+            const list = parseCandles(msg, sym);
+            if (list) storeCandles(sym, list);
+          })
+          .catch(() => {}),
+      ),
+    );
+    setReadPhase("ready");
+  }, [storeCandles]);
+
+  const startObserving = useCallback(async () => {
     setObserving(true);
-    evaluateWatchlist();
-  }, [evaluateWatchlist]);
+    await readHistory();
+    // Marca a vela atual como já lida: a 1.ª entrada só acontece na próxima vela nova.
+    evaluateWatchlist(true);
+  }, [evaluateWatchlist, readHistory]);
 
   const stopObserving = useCallback(() => {
     setObserving(false);
+    setReadPhase("idle");
   }, []);
 
   useEffect(() => {
     if (!observing) return;
-    const timer = setInterval(evaluateWatchlist, OBSERVE_INTERVAL_MS);
+    const timer = setInterval(() => evaluateWatchlist(false), CANDLE_CHECK_MS);
     return () => clearInterval(timer);
   }, [observing, evaluateWatchlist]);
 
@@ -317,6 +448,13 @@ export function useRealMarkets() {
     observations,
     startObserving,
     stopObserving,
+    candles,
+    signals,
+    readPhase,
+    autoTrade,
+    setAutoTrade,
+    durationMin,
+    setDurationMin,
   };
 }
 

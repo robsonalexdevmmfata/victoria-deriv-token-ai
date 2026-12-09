@@ -398,6 +398,8 @@ export function useVictoriaBot() {
   const symbolRef = useRef(symbol);
   const ticksRef = useRef<TickPoint[]>([]);
   const modeRef = useRef(mode);
+  const envRef = useRef(env);
+  envRef.current = env;
   const runningRef = useRef(false);
   const busyRef = useRef(false);
   const cfgRef = useRef({
@@ -871,6 +873,105 @@ export function useVictoriaBot() {
       );
       sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
       return true;
+    },
+    [logDecision, notify],
+  );
+
+  /**
+   * Ordem Sobe/Desce em minutos (M1/M2/M5) num mercado não OTC (Forex).
+   * SÓ na conta Demo, uma de cada vez por símbolo, com a entrada base do
+   * risco (nunca aumenta após perda). O fecho entra no mesmo caminho de
+   * liquidação (`proposal_open_contract`) das outras ordens.
+   */
+  const forexBusyRef = useRef(false);
+  const placeForexOrder = useCallback(
+    async (args: {
+      symbol: string;
+      direction: "CALL" | "PUT";
+      durationMin: 1 | 2 | 5;
+      reason: string;
+    }): Promise<{ ok: boolean; message: string }> => {
+      const sock = socketRef.current;
+      if (modeRef.current !== "auth" || !sock?.isOpen) return { ok: false, message: "Ligue a conta Deriv primeiro." };
+      if (envRef.current !== "demo") return { ok: false, message: "Forex só opera na conta Demo." };
+      if (forexBusyRef.current) return { ok: false, message: "Já há uma ordem a ser enviada." };
+      for (const c of openContractsRef.current.values())
+        if (c.symbol === args.symbol) return { ok: false, message: "Já há uma ordem aberta neste mercado." };
+      const r = cfgRef.current.risk;
+      if (dailyStatsRef.current.totalPnl <= -Math.abs(r.dailyLossLimit ?? Infinity))
+        return { ok: false, message: "Limite de perda do dia atingido." };
+      const stake = Math.min(r.stake, r.maxStake ?? r.stake);
+      forexBusyRef.current = true;
+      try {
+        const prop = await sock.send<ProposalResponse>({
+          proposal: 1,
+          amount: stake,
+          basis: "stake",
+          currency: currencyRef.current,
+          underlying_symbol: args.symbol,
+          contract_type: args.direction,
+          duration: args.durationMin,
+          duration_unit: "m",
+        });
+        if (!prop.proposal) return { ok: false, message: "A Deriv não devolveu proposta." };
+        const bought = await sock.send<BuyResponse>({ buy: prop.proposal.id, price: prop.proposal.ask_price });
+        const b = bought.buy;
+        if (!b) return { ok: false, message: "Compra não confirmada." };
+        openContractsRef.current.set(b.contract_id, {
+          stake: b.buy_price,
+          mode: "rise_fall",
+          symbol: args.symbol,
+          takeProfit: null,
+          stopLoss: null,
+          barrierHigh: null,
+          barrierLow: null,
+          maxTicks: null,
+          peakProfit: 0,
+          lastProfit: null,
+          declines: 0,
+          closeReason: null,
+          sellRetryAt: 0,
+        });
+        const after = num(b.balance_after);
+        if (after != null) setBalance((prev) => (prev ? { ...prev, value: after } : prev));
+        setTrades((rows) =>
+          [
+            {
+              id: b.contract_id,
+              time: b.purchase_time * 1000,
+              symbol: args.symbol,
+              type: args.direction as ContractType,
+              mode: "rise_fall" as ContractMode,
+              entry: null,
+              exit: null,
+              stake: b.buy_price,
+              pnl: null,
+              status: "OPEN" as const,
+              maxPayout: null,
+              barrierHigh: null,
+              barrierLow: null,
+              maxTicks: null,
+              soldEarly: false,
+              peakProfit: 0,
+              sellPrice: null,
+              entryReason: args.reason,
+              closeReason: null,
+            },
+            ...rows,
+          ].slice(0, 200),
+        );
+        const label = `${args.direction === "CALL" ? "Sobe" : "Desce"} M${args.durationMin}`;
+        logDecision("entry", `Forex Demo: ${label} ${args.symbol} $${b.buy_price.toFixed(2)} — ${args.reason}`);
+        notify("open", `Ordem aberta — ${label}`, `${args.symbol} · $${b.buy_price.toFixed(2)}`, "success");
+        sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
+        return { ok: true, message: `${label} aberta em ${args.symbol}` };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Falha ao abrir a ordem";
+        logDecision("info", `Forex recusado pela Deriv: ${msg}`);
+        return { ok: false, message: msg };
+      } finally {
+        forexBusyRef.current = false;
+      }
     },
     [logDecision, notify],
   );
@@ -1647,6 +1748,7 @@ export function useVictoriaBot() {
     journal,
     journalSummary,
     getAiContext,
+    placeForexOrder,
   };
 }
 

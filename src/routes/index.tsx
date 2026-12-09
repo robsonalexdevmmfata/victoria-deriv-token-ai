@@ -43,7 +43,7 @@ function Index() {
   const bot = useVictoriaBot();
   // Mercados reais partilhados pelos três painéis da seção (gráficos, card
   // de acompanhamento e central de análise) — uma só ligação à Deriv.
-  const markets = useRealMarkets();
+  const markets = useRealMarkets(bot.placeForexOrder);
   return (
     <main className="mx-auto max-w-[1440px] space-y-4 px-3 pb-28 pt-3 md:px-6 md:pb-10 md:pt-6">
       {/*
