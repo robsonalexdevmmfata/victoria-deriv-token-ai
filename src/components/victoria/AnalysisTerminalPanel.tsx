@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { marketTemperature } from "@/lib/bot/market-temperature";
 import { REAL_MARKETS, realMarketName } from "@/lib/bot/real-markets";
 import { scoreMarket } from "@/lib/bot/scoring";
+import { candleSignal, closedCandles } from "@/lib/bot/candle-signal";
 import { cn } from "@/lib/utils";
 import type { RealMarkets } from "@/hooks/use-real-markets";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
@@ -27,13 +28,11 @@ import type { VictoriaBot } from "@/hooks/use-victoria-bot";
 export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; markets: RealMarkets }) {
   const stake = bot.risk.stake;
 
-  const analysis = useMemo(
-    () =>
-      markets.ticks.length >= 30
-        ? scoreMarket(markets.ticks.map((t) => ({ quote: t.quote, pipSize: t.pipSize })))
-        : null,
-    [markets.ticks],
-  );
+  const m1 = candleSignal(closedCandles(markets.candles[markets.symbol] ?? [], Math.floor(Date.now() / 1000)));
+  const analysis = m1.indicators ? {
+    direction: m1.direction === "CALL" ? "up" : m1.direction === "PUT" ? "down" : null,
+    score: m1.confidence, classification: m1.wait ?? "Confluência M1", reasons: m1.reasons,
+  } : null;
 
   // Temperatura + pontuação por símbolo da watchlist (para o ranking).
   const ranked = useMemo(() => {
@@ -73,15 +72,12 @@ export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; mark
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <Brain className="size-4 text-primary" /> Central de análise IA — mercados reais
           <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">
-            só análise — sem operação
+            {markets.autoTrade ? "Forex Demo" : "Só análise"}
           </span>
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          A IA avalia os mercados não OTC da watchlist (criptos e Forex) e o terminal regista as
-          avaliações do observador. Os valores de referência são os do Acumulador — stake US${" "}
-          {stake.toFixed(2)} por ordem, TP Stop +US$ {bot.contractCfg.accuTakeProfit.toFixed(2)} —
-          mas nenhuma ordem é aberta aqui: a operação nestes mercados só vai para teste em demo depois.
-          Nenhuma estratégia garante lucro.
+          Leituras M1, motivos de espera e respostas das ordens Forex Demo. Entrada US$ {stake.toFixed(2)}
+          por ordem · duração M{markets.durationMin}. Nenhuma estratégia garante lucro.
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -106,7 +102,7 @@ export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; mark
           </div>
           {analysis == null ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              A recolher dados de {selectedName}… (a análise precisa de 30 ticks).
+              {m1.wait ?? `A ler velas M1 de ${selectedName}…`}
             </p>
           ) : (
             <>
@@ -122,9 +118,9 @@ export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; mark
                 · Pontuação <strong>{analysis.score}%</strong> · {analysis.classification}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {tempSelected
-                  ? `Temperatura: ${tempSelected.label} · ATR ${tempSelected.atrPct.toFixed(3)}% do preço · volatilidade recente ${(tempSelected.volRatio * 100).toFixed(0)}% da anterior`
-                  : "Temperatura: sem dados suficientes."}
+                {m1.indicators
+                  ? `M1: RSI ${m1.indicators.rsi14.toFixed(0)} · ADX ${m1.indicators.adx.toFixed(0)} · ${m1.votesUp} sobe / ${m1.votesDown} desce`
+                  : "M1: sem dados suficientes."}
               </p>
               <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
                 {analysis.reasons.map((r) => (
@@ -257,9 +253,9 @@ export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; mark
         {/* Terminalzinho do observador. */}
         <div>
           <div className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            <Terminal className="size-3.5" /> Terminal do observador
+            <Terminal className="size-3.5" /> Terminal dos mercados M1
             <span className="font-normal normal-case">
-              {markets.observing ? "· a avaliar de 15 em 15 s" : "· parado"}
+              {markets.readPhase === "reading" ? "· a ler histórico" : markets.observing ? "· a aguardar velas novas" : "· parado"}
             </span>
           </div>
           <div className="max-h-44 space-y-1 overflow-auto rounded-lg border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
@@ -267,11 +263,11 @@ export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; mark
               <p className="text-muted-foreground">
                 {markets.observing
                   ? "A avaliar a watchlist… as avaliações aparecem aqui."
-                  : "Observador parado. Toque em “Iniciar bot” no card de mercados para começar a avaliar (só análise, sem operação)."}
+                  : "Mercados parados."}
               </p>
             ) : (
               markets.observations.map((o) => (
-                <p key={o.id} className="whitespace-nowrap">
+                <div key={o.id} className="break-words border-b border-border/50 pb-1">
                   <span className="text-muted-foreground">
                     {new Date(o.at).toLocaleTimeString("pt-PT", { hour12: false })}
                   </span>{" "}
@@ -279,14 +275,23 @@ export function AnalysisTerminalPanel({ bot, markets }: { bot: VictoriaBot; mark
                   {o.sentiment}) · score {o.score}% ·{" "}
                   {o.direction === "up" ? "subida" : o.direction === "down" ? "descida" : "sem direção"} ·{" "}
                   RSI {o.rsi14.toFixed(0)} · {o.classification} (stake US$ {stake.toFixed(2)})
-                </p>
+                  {o.m1 && <p className="text-muted-foreground">M1: {o.m1.votesUp} sobe / {o.m1.votesDown} desce · {o.m1.wait ?? o.m1.reasons.join(" · ")}</p>}
+                  {o.order && <p className="font-semibold">{o.order}</p>}
+                </div>
               ))
             )}
           </div>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            As avaliações são só leitura: nenhuma ordem é aberta a partir daqui. Para operar nestes
-            mercados, primeiro o teste em demo.
+            Cripto permanece só em análise. As ordens Forex fecham no vencimento definido pela Deriv.
           </p>
+          <div className="mt-2 space-y-1 font-mono text-[11px]">
+            {bot.trades.filter((trade) => trade.symbol.startsWith("frx")).slice(0, 10).map((trade) => (
+              <p key={trade.id} className="break-words">
+                {realMarketName(trade.symbol)} · ID {trade.id} · {trade.status === "OPEN" ? "Aberta" : trade.status}
+                {trade.pnl != null && ` · ${trade.pnl >= 0 ? "+" : ""}${trade.pnl.toFixed(2)} USD`}
+              </p>
+            ))}
+          </div>
         </div>
       </CardContent>
     </Card>

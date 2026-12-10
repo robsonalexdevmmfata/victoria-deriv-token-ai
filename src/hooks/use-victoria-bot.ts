@@ -94,6 +94,8 @@ import {
 } from "@/lib/bot/journal";
 import { clearTrades, loadTrades, saveTrades } from "@/lib/bot/trades-store";
 import { type MarketScore } from "@/lib/bot/scoring";
+import { FOREX_DURATIONS, forexRiskReason, freshForexCandle } from "@/lib/bot/forex";
+import type { Candle } from "@/lib/bot/candle-signal";
 
 const ACCOUNTS_REFRESH_MS = 30_000;
 /** Sem ticks novos por mais de 10s, os dados estão defasados — não operar. */
@@ -189,6 +191,8 @@ export function useVictoriaBot() {
   const [account, setAccount] = useState<DerivAccount | null>(null);
   const [accounts, setAccounts] = useState<DerivAccount[]>([]);
   const [balance, setBalance] = useState<{ value: number; currency: string } | null>(null);
+  const balanceRef = useRef(balance);
+  balanceRef.current = balance;
   const [authBusy, setAuthBusy] = useState(false);
   /** Último erro de ligação, exibido no cabeçalho (além do toast). */
   const [authError, setAuthError] = useState<string | null>(null);
@@ -890,19 +894,56 @@ export function useVictoriaBot() {
       direction: "CALL" | "PUT";
       durationMin: 1 | 2 | 5;
       reason: string;
+      candles: Candle[];
+      confidence: number;
+      canExecute: () => boolean;
     }): Promise<{ ok: boolean; message: string }> => {
       const sock = socketRef.current;
       if (modeRef.current !== "auth" || !sock?.isOpen) return { ok: false, message: "Ligue a conta Deriv primeiro." };
       if (envRef.current !== "demo") return { ok: false, message: "Forex só opera na conta Demo." };
-      if (forexBusyRef.current) return { ok: false, message: "Já há uma ordem a ser enviada." };
-      for (const c of openContractsRef.current.values())
-        if (c.symbol === args.symbol) return { ok: false, message: "Já há uma ordem aberta neste mercado." };
-      const r = cfgRef.current.risk;
-      if (dailyStatsRef.current.totalPnl <= -Math.abs(r.dailyLossLimit ?? Infinity))
-        return { ok: false, message: "Limite de perda do dia atingido." };
-      const stake = Math.min(r.stake, r.maxStake ?? r.stake);
+      if (forexBusyRef.current || busyRef.current) return { ok: false, message: "Já há uma ordem a ser enviada." };
+      if (!/^frx[A-Z]{6}$/.test(args.symbol) || !FOREX_DURATIONS.includes(args.durationMin))
+        return { ok: false, message: "Mercado ou duração Forex inválidos." };
+      const check = (): string | null => {
+        if (!args.canExecute() || socketRef.current !== sock || !sock.isOpen || envRef.current !== "demo" || modeRef.current !== "auth")
+          return "Entrada cancelada: bot parado, conta alterada ou vela atrasada.";
+        if (!freshForexCandle(args.candles.at(-1)?.epoch ?? null, Math.floor(Date.now() / 1000)))
+          return "Entrada ignorada: histórico M1 atrasado.";
+        resetDailyIfNeeded();
+        if (pausedUntilRef.current != null && !isPaused(pausedUntilRef.current, Date.now())) {
+          setPaused(null);
+          statsRef.current = { ...statsRef.current, consecutiveLosses: 0 };
+        }
+        if (statsRef.current.consecutiveLosses >= cfgRef.current.risk.maxConsecutiveLosses && pausedUntilRef.current == null)
+          setPaused(pauseUntilMs(Date.now(), cfgRef.current.risk.lossCooldownMinutes));
+        if (tradesRef.current.some((t) => t.status === "OPEN" && !openContractsRef.current.has(t.id))) return "A sincronizar a operação aberta.";
+        const open = [...openContractsRef.current.values()];
+        return forexRiskReason({
+          risk: cfgRef.current.risk, stats: statsRef.current, dailyPnl: dailyStatsRef.current.totalPnl,
+          balance: balanceRef.current?.value ?? null, openStakes: open.map((c) => c.stake),
+          sameSymbolOpen: open.some((c) => c.symbol === args.symbol),
+          paused: isPaused(pausedUntilRef.current, Date.now()),
+        });
+      };
+      const blocked = check();
+      if (blocked) return { ok: false, message: blocked };
+      const stake = cfgRef.current.risk.stake;
       forexBusyRef.current = true;
+      setBusyBoth(true);
       try {
+        const verdict = await confirmTrade({ data: {
+          symbol: args.symbol, strategy: "forex_m1_confluence", mode: "rise_fall", tradeType: args.direction,
+          signal: { contractType: args.direction, confidence: args.confidence, reason: args.reason.slice(0, 200), duration: args.durationMin },
+          market: summarizeTicks(args.candles.slice(-100).map((c) => ({ quote: c.close, pipSize: 5 })), 100),
+          forex: { durationMin: args.durationMin, candlesM1: args.candles.slice(-300) },
+          recentResults: tradesRef.current.filter((t) => t.symbol === args.symbol && t.status !== "OPEN").slice(0, 10)
+            .map((t) => ({ type: t.type, result: t.status as "WIN" | "LOSS", pnl: t.pnl ?? 0 })),
+          consecutiveLosses: statsRef.current.consecutiveLosses,
+        } });
+        if (verdict.failed || verdict.decision !== args.direction || verdict.confidence < cfgRef.current.aiMinConfidence)
+          return { ok: false, message: `IA: entrada ignorada — ${verdict.reason}` };
+        const afterAi = check();
+        if (afterAi) return { ok: false, message: afterAi };
         const prop = await sock.send<ProposalResponse>({
           proposal: 1,
           amount: stake,
@@ -914,6 +955,10 @@ export function useVictoriaBot() {
           duration_unit: "m",
         });
         if (!prop.proposal) return { ok: false, message: "A Deriv não devolveu proposta." };
+        const beforeBuy = check();
+        if (beforeBuy || stake !== cfgRef.current.risk.stake) return { ok: false, message: beforeBuy ?? "Entrada cancelada: configuração alterada." };
+        if (!Number.isFinite(prop.proposal.ask_price) || prop.proposal.ask_price > stake)
+          return { ok: false, message: "Preço da proposta acima da entrada autorizada." };
         const bought = await sock.send<BuyResponse>({ buy: prop.proposal.id, price: prop.proposal.ask_price });
         const b = bought.buy;
         if (!b) return { ok: false, message: "Compra não confirmada." };
@@ -933,7 +978,10 @@ export function useVictoriaBot() {
           sellRetryAt: 0,
         });
         const after = num(b.balance_after);
-        if (after != null) setBalance((prev) => (prev ? { ...prev, value: after } : prev));
+        if (after != null) {
+          if (balanceRef.current) balanceRef.current = { ...balanceRef.current, value: after };
+          setBalance((prev) => (prev ? { ...prev, value: after } : prev));
+        }
         setTrades((rows) =>
           [
             {
@@ -961,24 +1009,31 @@ export function useVictoriaBot() {
           ].slice(0, 200),
         );
         const label = `${args.direction === "CALL" ? "Sobe" : "Desce"} M${args.durationMin}`;
+        setJournal((rows) => [{
+          id: b.contract_id, at: b.purchase_time * 1000, symbol: args.symbol, mode: "rise_fall" as const,
+          direction: args.direction, stake: b.buy_price, score: args.confidence, classification: "Confluência M1",
+          aiDecision: verdict.decision, aiConfidence: verdict.confidence, aiReason: verdict.reason,
+          peakProfit: 0, pnl: null, status: "OPEN" as const, closeReason: null,
+        }, ...rows].slice(0, 200));
         logDecision("entry", `Forex Demo: ${label} ${args.symbol} $${b.buy_price.toFixed(2)} — ${args.reason}`);
         notify("open", `Ordem aberta — ${label}`, `${args.symbol} · $${b.buy_price.toFixed(2)}`, "success");
         sock.fire({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1 });
-        return { ok: true, message: `${label} aberta em ${args.symbol}` };
+        return { ok: true, message: `${label} aberta em ${args.symbol} — ID ${b.contract_id} — IA ${verdict.confidence}%` };
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Falha ao abrir a ordem";
         logDecision("info", `Forex recusado pela Deriv: ${msg}`);
         return { ok: false, message: msg };
       } finally {
         forexBusyRef.current = false;
+        setBusyBoth(false);
       }
     },
-    [logDecision, notify],
+    [logDecision, notify, resetDailyIfNeeded],
   );
 
   // ---------- trading decision on each tick
   const maybeTrade = useCallback(async () => {
-    if (!runningRef.current || busyRef.current || modeRef.current !== "auth") return;
+    if (!runningRef.current || busyRef.current || forexBusyRef.current || modeRef.current !== "auth") return;
     const sock = socketRef.current;
     if (!sock?.isOpen) return;
     const {

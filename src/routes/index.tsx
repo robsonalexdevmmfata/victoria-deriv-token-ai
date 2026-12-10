@@ -126,8 +126,7 @@ function Index() {
       </div>
       {/*
         Mercados reais (não OTC) — seção separada do bot de Volatility:
-        Forex e cripto da Deriv, só gráficos, indicadores e análise da IA.
-        Sem operação: a operação nestes mercados ainda não foi testada em demo.
+        Forex Demo em M1/M2/M5; cripto apenas em análise.
       */}
       <RealMarketsPanel bot={bot} markets={markets} />
       <MarketWatchCard bot={bot} markets={markets} />

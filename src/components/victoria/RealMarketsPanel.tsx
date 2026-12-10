@@ -32,7 +32,7 @@ import { Switch } from "@/components/ui/switch";
 import { chartYDomain } from "@/lib/bot/chart";
 import { computeIndicators, rsiLabel } from "@/lib/bot/indicators";
 import { REAL_MARKETS, realMarketName } from "@/lib/bot/real-markets";
-import { scoreMarket } from "@/lib/bot/scoring";
+import { candleSignal, closedCandles } from "@/lib/bot/candle-signal";
 import { type RealMarkets } from "@/hooks/use-real-markets";
 import { cn } from "@/lib/utils";
 import type { VictoriaBot } from "@/hooks/use-victoria-bot";
@@ -61,17 +61,18 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
   const [showBollinger, setShowBollinger] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(true);
 
-  const closes = useMemo(() => markets.ticks.map((t) => t.quote), [markets.ticks]);
+  const m1 = closedCandles(markets.candles[markets.symbol] ?? [], Math.floor(Date.now() / 1000));
+  const chartTicks = m1.map((c) => ({ quote: c.close, epoch: c.epoch, pipSize: markets.ticks.at(-1)?.pipSize ?? 5 }));
+  const closes = chartTicks.map((t) => t.quote);
   const indicators = useMemo(() => computeIndicators(closes), [closes]);
-  const analysis = useMemo(
-    () =>
-      aiEnabled && markets.ticks.length >= 30
-        ? scoreMarket(markets.ticks.map((t) => ({ quote: t.quote, pipSize: t.pipSize })))
-        : null,
-    [aiEnabled, markets.ticks],
-  );
+  const signal = candleSignal(m1);
+  const analysis = aiEnabled && signal.indicators ? {
+    direction: signal.direction === "CALL" ? "up" : signal.direction === "PUT" ? "down" : null,
+    score: signal.confidence, classification: signal.wait ?? "Confluência M1",
+    reasons: signal.reasons, indicators: signal.indicators,
+  } : null;
 
-  const view = markets.ticks.slice(-120);
+  const view = chartTicks.slice(-120);
   const pip = view[view.length - 1]?.pipSize ?? 2;
   const last = view[view.length - 1];
   const prev = view[view.length - 2];
@@ -79,7 +80,7 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
 
   // Médias e Bollinger alinhadas por índice (só existem com dados suficientes).
   const series = useMemo(() => {
-    const all = markets.ticks;
+    const all = chartTicks;
     return view.map((t, i) => {
       const idx = all.length - view.length + i;
       const window20 = all.slice(Math.max(0, idx - 19), idx + 1).map((x) => x.quote);
@@ -114,7 +115,7 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
             : "",
       };
     });
-  }, [view, markets.ticks]);
+  }, [view, chartTicks]);
 
   const [yMin, yMax] = chartYDomain(
     [
@@ -138,13 +139,12 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <Globe2 className="size-4 text-primary" /> Mercados reais (não OTC) — Forex e cripto
           <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">
-            só análise — sem operação
+            Indicadores M1 · velas fechadas
           </span>
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Gráficos ao vivo da Deriv de mercados reais (não são índices sintéticos/OTC). A operação
-          nestes mercados <strong className="text-foreground">ainda não foi testada em demo</strong> —
-          esta seção mostra gráficos, indicadores e análise da IA; o bot não abre ordens aqui.
+          Forex e cripto da Deriv · histórico de 1 minuto. Forex automático apenas na Demo;
+          cripto apenas em análise. As durações dependem da disponibilidade na Deriv.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {REAL_MARKETS.map((m) => {
@@ -309,7 +309,7 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
           ) : (
             <div className="grid h-full place-items-center text-sm text-muted-foreground">
               <span className="flex items-center gap-2">
-                <LineChartIcon className="size-4" /> A receber ticks de {selected?.name ?? markets.symbol}…
+                <LineChartIcon className="size-4" /> A receber velas M1 de {selected?.name ?? markets.symbol}…
               </span>
             </div>
           )}
@@ -358,10 +358,21 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
           )}
         </dl>
 
-        {/* Análise da IA (motor de pontuação) — só quando o toggle da IA está ligado. */}
+        <dl className="grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
+          <dt className="text-muted-foreground">EMA 9 / 21 / 50 · M1</dt>
+          <dd className="break-words font-semibold">{signal.indicators ? [signal.indicators.ema9, signal.indicators.ema21, signal.indicators.ema50].map((v) => v.toFixed(pip)).join(" / ") : "—"}</dd>
+          <dt className="text-muted-foreground">Estocástico K / D</dt>
+          <dd className="font-semibold">{signal.indicators ? `${signal.indicators.stochK.toFixed(0)} / ${signal.indicators.stochD.toFixed(0)}` : "—"}</dd>
+          <dt className="text-muted-foreground">ADX 14</dt>
+          <dd className="font-semibold">{signal.indicators?.adx.toFixed(1) ?? "—"}</dd>
+          <dt className="text-muted-foreground">ATR 14</dt>
+          <dd className="font-semibold">{signal.indicators?.atr.toFixed(pip) ?? "—"}</dd>
+        </dl>
+
+        {/* Confluência M1: a mesma leitura que qualifica as ordens. */}
         <div className="rounded-xl border p-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold">Análise da IA — {selected?.name ?? markets.symbol}</span>
+            <span className="font-semibold">Confluência M1 — {selected?.name ?? markets.symbol}</span>
             <span
               className={cn(
                 "rounded-full px-2 py-0.5 text-xs font-semibold",
@@ -377,7 +388,7 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
             </p>
           ) : analysis == null ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              A recolher dados de {selected?.name ?? markets.symbol}… (a análise precisa de 30 ticks).
+              {signal.wait ?? `A ler o histórico M1 de ${selected?.name ?? markets.symbol}…`}
             </p>
           ) : (
             <>
@@ -406,8 +417,8 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
                   RSI do painel, para os dois nunca discordarem.
                 */}
                 RSI 14: {indicators.rsi14 != null ? indicators.rsi14.toFixed(0) : "—"} · EMA 9/21:{" "}
-                {analysis.indicators.ema9.toFixed(2)} / {analysis.indicators.ema21.toFixed(2)} · Bollinger
-                z={analysis.indicators.bollingerZ.toFixed(2)}
+                {analysis.indicators.ema9.toFixed(pip)} / {analysis.indicators.ema21.toFixed(pip)} · Confluência
+                {" "}{signal.votesUp} sobe / {signal.votesDown} desce (mínimo 5 de 6)
               </p>
             </>
           )}
@@ -415,11 +426,8 @@ export function RealMarketsPanel({ bot, markets }: { bot: VictoriaBot; markets: 
 
         {/* Valores de configuração (referência do Acumulador — não são ordens aqui). */}
         <p className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
-          Valores de referência (os mesmos do Acumulador): Take Profit (US${" "}
-          {bot.contractCfg.accuTakeProfit.toFixed(2)}) · Stop Loss (US${" "}
-          {bot.contractCfg.accuStopLoss.toFixed(3)}) · Stake/Aposta (US$ {bot.risk.stake.toFixed(2)}).
-          Estes valores só seriam usados se um dia se operar nestes mercados — hoje a seção é só
-          análise, sem operação, e nenhuma estratégia garante lucro.
+          Forex Demo: entrada US$ {bot.risk.stake.toFixed(2)} · vencimento M{markets.durationMin}.
+          O take profit do Acumulador não se aplica a estas ordens. Nenhuma estratégia garante lucro.
         </p>
       </CardContent>
     </Card>

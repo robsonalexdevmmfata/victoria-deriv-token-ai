@@ -17,6 +17,8 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { FOREX_DURATIONS } from "@/lib/bot/forex";
 import { chartYDomain } from "@/lib/bot/chart";
 import { marketTemperature } from "@/lib/bot/market-temperature";
 import { REAL_MARKETS, formatRealMarketCode, realMarketName } from "@/lib/bot/real-markets";
@@ -53,6 +55,7 @@ function Sparkline({ ticks }: { ticks: RealMarketTick[] }) {
 export function MarketWatchCard({ bot, markets }: { bot: VictoriaBot; markets: RealMarkets }) {
   const [adding, setAdding] = useState(false);
   const stake = bot.risk.stake;
+  const demoReady = bot.mode === "auth" && bot.env === "demo" && bot.status === "connected";
 
   const view = markets.ticks.slice(-120);
   const pip = view[view.length - 1]?.pipSize ?? 2;
@@ -97,33 +100,52 @@ export function MarketWatchCard({ bot, markets }: { bot: VictoriaBot; markets: R
             <Bot className="size-4 text-primary" /> Mercados não OTC — a acompanhar
           </span>
           <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">
-            só observação — sem operação
+            {markets.autoTrade ? "Forex Demo · automático" : "Só análise"}
           </span>
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Adicione mercados reais (Forex e cripto, sem OTC) com o botão “+” e acompanhe o gráfico,
-          a temperatura e a análise da IA. O observador avalia a lista de 15 em 15 segundos e escreve
-          no terminal — nunca abre ordens aqui.
+          Forex: Sobe/Desce na Demo, após leitura do histórico M1 e aprovação da IA. Cripto: só análise.
+          A Deriv pode recusar M1/M2/M5; nesse caso não é aberta uma ordem com outra duração.
         </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <Switch aria-label="Operar Forex na Demo" checked={markets.autoTrade}
+              disabled={markets.observing || !demoReady} onCheckedChange={markets.setAutoTrade} />
+            Operar Forex na Demo
+          </label>
+          <div role="group" aria-label="Duração da ordem Forex" className="flex items-center gap-1">
+            {FOREX_DURATIONS.map((duration) => (
+              <Button key={duration} type="button" size="sm" disabled={markets.observing}
+                variant={markets.durationMin === duration ? "default" : "outline"}
+                aria-pressed={markets.durationMin === duration} onClick={() => markets.setDurationMin(duration)}>
+                M{duration}
+              </Button>
+            ))}
+          </div>
+          <span className="text-xs text-muted-foreground">Entrada US$ {stake.toFixed(2)} · sem aumento após perda</span>
+        </div>
+        {!demoReady && <p className="text-xs text-muted-foreground">Ligue a conta Demo para ativar as ordens Forex.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="outline" onClick={() => setAdding((v) => !v)}>
             <Plus className="size-4" /> Adicionar mercado
           </Button>
           {markets.observing ? (
             <Button type="button" size="sm" variant="destructive" onClick={markets.stopObserving}>
-              <Square className="size-4" /> Parar observador
+              <Square className="size-4" /> Parar mercados
             </Button>
           ) : (
-            <Button type="button" size="sm" onClick={markets.startObserving}>
-              <Bot className="size-4" /> Iniciar bot (observação — stake US$ {stake.toFixed(2)})
+            <Button type="button" size="sm" disabled={!markets.connected || (markets.autoTrade && !demoReady)} onClick={markets.startObserving}>
+              <Bot className="size-4" /> {markets.autoTrade ? "Iniciar Forex Demo" : "Iniciar análise"}
             </Button>
           )}
           <span className="text-xs text-muted-foreground">
-            {markets.observing
-              ? "Observador ligado — a avaliar a lista (só análise, sem operação)."
-              : "Observador parado."}
+            {markets.readPhase === "reading" ? "A ler até 300 velas M1 de cada mercado…"
+              : markets.observing ? "Histórico lido — a aguardar novas velas M1." : "Mercados parados."}
           </span>
         </div>
+        {Object.entries(markets.historyErrors).map(([code, error]) => (
+          <p key={code} role="alert" className="text-xs text-destructive">{realMarketName(code)}: {error}</p>
+        ))}
         {adding && (
           <div className="rounded-lg border p-2">
             <div className="mb-1 text-xs font-semibold">Adicionar mercado não OTC</div>

@@ -44,6 +44,13 @@ const inputSchema = z.object({
     .array(z.object({ type: z.string().max(20), result: z.enum(["WIN", "LOSS"]), pnl: z.number() }))
     .max(20),
   consecutiveLosses: z.number(),
+  forex: z.object({
+    durationMin: z.union([z.literal(1), z.literal(2), z.literal(5)]),
+    candlesM1: z.array(z.object({
+      epoch: z.number().finite(), open: z.number().finite(), high: z.number().finite(),
+      low: z.number().finite(), close: z.number().finite(),
+    })).min(60).max(300),
+  }).optional(),
 });
 
 export type ConfirmTradeInput = z.infer<typeof inputSchema>;
@@ -61,6 +68,10 @@ Recebes um sinal de uma estratégia estatística e os ticks mais recentes. A tua
 - Considera: tendência recente (ups/downs), volatilidade (avgAbsMove), distribuição de dígitos (evenShare, lastDigits),
   sequência de derrotas recentes (consecutiveLosses) e resultados anteriores do mesmo tipo de contrato.
 - Para CALL/PUT a duração é em ticks; para DIGITEVEN/DIGITODD é 1 tick.
+- EXCEÇÃO FOREX: quando existe forex, CALL/PUT expiram em forex.durationMin MINUTOS (1, 2 ou 5),
+  nunca em ticks. Lê todo o histórico forex.candlesM1 de velas FECHADAS do símbolo recebido,
+  incluindo tendência, recuos e volatilidade. O sinal é confluência de indicadores M1,
+  não uma garantia de acerto. Rejeita histórico incoerente, tendência dividida ou entrada tardia.
 - ESCOPO: analisa SEMPRE só o símbolo enviado no campo symbol — nunca outros índices de volatilidade.
   No modo Acumulador (mode = "accumulator") o campo scope diz "Só <símbolo>": analisa só esse ativo,
   com os ticks enviados no campo market. Não compares nem sugiras outros Volatility.
